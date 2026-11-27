@@ -7970,7 +7970,8 @@ async function activateApp() {
         if(!confirm(preview)) return;
         if(!Array.isArray(exam.questions)) exam.questions=[];
         exam.questions.push(...prepared);
-        saveLocalExamEdits(); renderAdminPanel();
+        saveLocalExamEdits(); if (typeof window.syncExamsToCloud === 'function') window.syncExamsToCloud();
+renderAdminPanel();
         box.value=''; status.style.color='#176b45'; status.textContent='تمت إضافة '+prepared.length+' سؤالاً بنجاح إلى هذا الجهاز. صدّر نسخة JSON احتياطية بعد الانتهاء.';
         alert('تم استيراد '+prepared.length+' سؤالاً. ملاحظة: الحفظ في هذه النسخة محلي على هذا الجهاز فقط، وليس مزامنة Firebase.');
     }
@@ -8065,7 +8066,161 @@ async function activateApp() {
   })();
 
   window.firebaseReady.catch(error => console.error('Firebase initialization failed:', error));
+   // قفل الحماية الشامل: منع فتح أي شاشة أو بحث بدون تفعيل رسمي
+    function enforceActivationLock() {
+      const isAct = localStorage.getItem('isActivated') === 'true';
+      document.querySelectorAll('[onclick*="promptAdmin"], [onclick*="screen-profile"], [onclick*="screen-admin"], .header-settings-btn').forEach(el => {
+        el.style.display = isAct ? '' : 'none';
+      });
+      if (!isAct && typeof window.showScreen === 'function') {
+        const origShowScreen = window.showScreen;
+        window.showScreen = function(id, options) {
+          if (localStorage.getItem('isActivated') !== 'true' && id !== 'screen-activate' && id !== 'screen-login') {
+            return;
+          }
+          return origShowScreen.apply(this, arguments);
+        };
+      }
+    }
+    enforceActivationLock();
+    setInterval(enforceActivationLock, 800);    // === إضافة الأسئلة المتنوعة (عملي/صور - شفوي - تحريري) ===
+    (function initRichQuestionsPlugin() {
+      let compressedImageBase64 = '';
+
+      function compressImageFile(file, callback) {
+        const reader = new FileReader();
+        reader.onload = function(e) {
+          const img = new Image();
+          img.onload = function() {
+            const canvas = document.createElement('canvas');
+            const maxW = 800;
+            const scale = img.width > maxW ? (maxW / img.width) : 1;
+            canvas.width = img.width * scale;
+            canvas.height = img.height * scale;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            callback(canvas.toDataURL('image/jpeg', 0.72));
+          };
+          img.src = e.target.result;
+        };
+        reader.readAsDataURL(file);
+      }
+
+      function injectAdminRichForm() {
+        const adminScreen = document.getElementById('screen-admin');
+        if (!adminScreen || document.getElementById('rich-q-card')) return;
+        const card = document.createElement('div');
+        card.id = 'rich-q-card';
+        card.className = 'card';
+        card.style.border = '2px solid #0d6efd';
+        card.innerHTML = `
+          <h3 style="color:#0d6efd;margin-top:0;">إضافة سؤال متنوع (عملي/صور - شفوي - تحريري)</h3>
+          <label style="font-weight:bold;display:block;margin:6px 0 4px;">نوع السؤال:</label>
+          <select id="rq-type" style="width:100%;padding:8px;border-radius:6px;border:1px solid #ccc;">
+            <option value="osce">عملي / صور (OSCE - أشعة / باثولوجي)</option>
+            <option value="oral">شفوي (Oral Exam)</option>
+            <option value="written">تحريري / مقالي (Written)</option>
+          </select>
+          <label style="font-weight:bold;display:block;margin:8px 0 4px;">إرفاق صورة (اختياري للأشعة والباثولوجي):</label>
+          <input type="file" id="rq-img-input" accept="image/*" style="width:100%;margin-bottom:6px;">
+          <img id="rq-img-preview" style="display:none;max-width:100%;max-height:180px;border-radius:8px;margin:6px 0;border:1px solid #ddd;">
+          <label style="font-weight:bold;display:block;margin:8px 0 4px;">نص السؤال / الحالة السريرية:</label>
+          <textarea id="rq-text" rows="3" placeholder="اكتب السؤال هنا..." style="width:100%;padding:8px;border-radius:6px;border:1px solid #ccc;"></textarea>
+          <label style="font-weight:bold;display:block;margin:8px 0 4px;">الإجابة النموذجية والشرح:</label>
+          <textarea id="rq-answer" rows="4" placeholder="اكتب الإجابة النموذجية بالتفصيل..." style="width:100%;padding:8px;border-radius:6px;border:1px solid #ccc;"></textarea>
+          <button type="button" id="rq-save-btn" class="btn" style="background:#0d6efd;margin-top:10px;width:100%;">حفظ السؤال ومزامنته للسحابة</button>
+        `;
+        const firstCard = adminScreen.querySelector('.card');
+        if (firstCard) adminScreen.insertBefore(card, firstCard.nextSibling);
+        else adminScreen.appendChild(card);
+
+        document.getElementById('rq-img-input').addEventListener('change', function(e) {
+          const file = e.target.files[0];
+          if (!file) { compressedImageBase64 = ''; return; }
+          compressImageFile(file, function(dataUrl) {
+            compressedImageBase64 = dataUrl;
+            const prev = document.getElementById('rq-img-preview');
+            prev.src = dataUrl;
+            prev.style.display = 'block';
+          });
+        });
+
+        document.getElementById('rq-save-btn').addEventListener('click', function() {
+          const exam = typeof adminCurrentExam === 'function' ? adminCurrentExam() : null;
+          if (!exam) { alert('اختر الامتحان الذي تريد إضافة السؤال إليه من القائمة أعلاه أولاً.'); return; }
+          const qType = document.getElementById('rq-type').value;
+          const qText = document.getElementById('rq-text').value.trim();
+          const modelAns = document.getElementById('rq-answer').value.trim();
+          if (!qText || !modelAns) { alert('يرجى كتابة نص السؤال والإجابة النموذجية.'); return; }
+          if (!Array.isArray(exam.questions)) exam.questions = [];
+          exam.questions.push({
+            id: 'rq_' + Date.now(),
+            qType: qType,
+            q: qText,
+            image: compressedImageBase64 || '',
+            options: ['إجابة نموذجية (اضغط عرض الإجابة بالأسفل)'],
+            correct: 0,
+            exp: [modelAns],
+            modelAnswer: modelAns
+          });
+          if (typeof saveLocalExamEdits === 'function') saveLocalExamEdits();
+          if (typeof window.syncExamsToCloud === 'function') window.syncExamsToCloud();
+          if (typeof renderAdminPanel === 'function') renderAdminPanel();
+          document.getElementById('rq-text').value = '';
+          document.getElementById('rq-answer').value = '';
+          document.getElementById('rq-img-input').value = '';
+          document.getElementById('rq-img-preview').style.display = 'none';
+          compressedImageBase64 = '';
+          alert('تم حفظ السؤال المتنوع ومزامنته مع السحابة بنجاح!');
+        });
+      }
+
+      setInterval(injectAdminRichForm, 1000);
+
+      if (typeof window.renderQuestion === 'function') {
+        const origRenderQuestion = window.renderQuestion;
+        window.renderQuestion = function() {
+          origRenderQuestion.apply(this, arguments);
+          const q = questionsList && questionsList[currentQIndex];
+          const container = document.getElementById('exam-question-container');
+          if (!q || !container) return;
+
+          if (q.image) {
+            const imgWrap = document.createElement('div');
+            imgWrap.style.cssText = 'text-align:center;margin:12px 0;';
+            imgWrap.innerHTML = `<img src="${q.image}" onclick="window.open(this.src,'_blank')" style="max-width:100%;max-height:280px;border-radius:10px;border:2px solid #dee2e6;cursor:zoom-in;" title="اضغط للتكبير"><div style="font-size:11px;color:#666;margin-top:4px;">(اضغط على الصورة لتكبيرها)</div>`;
+            const qTitle = container.querySelector('.q-text, h3, p') || container.firstChild;
+            if (qTitle && qTitle.nextSibling) container.insertBefore(imgWrap, qTitle.nextSibling);
+            else container.prepend(imgWrap);
+          }
+
+          if (q.qType && q.qType !== 'mcq') {
+            const typeBadge = q.qType === 'osce' ? 'سؤال عملي / صور (OSCE)' : (q.qType === 'oral' ? 'سؤال شفوي (Oral)' : 'سؤال تحريري (Written)');
+            const badge = document.createElement('div');
+            badge.style.cssText = 'display:inline-block;background:#e7f1ff;color:#0d6efd;padding:4px 10px;border-radius:20px;font-size:12px;font-weight:bold;margin-bottom:8px;';
+            badge.textContent = typeBadge;
+            container.prepend(badge);
+
+            container.querySelectorAll('.option').forEach(btn => btn.style.display = 'none');
+            const ansBox = document.createElement('div');
+            ansBox.style.marginTop = '12px';
+            ansBox.innerHTML = `
+              <button type="button" id="reveal-model-ans" class="btn" style="background:#198754;width:100%;">إظهار الإجابة النموذجية</button>
+              <div id="model-ans-content" style="display:none;margin-top:10px;padding:12px;background:#f8f9fa;border-right:4px solid #198754;border-radius:6px;line-height:1.7;white-space:pre-wrap;">${q.modelAnswer || (q.exp && q.exp[0]) || ''}</div>
+            `;
+            container.appendChild(ansBox);
+            ansBox.querySelector('#reveal-model-ans').onclick = function() {
+              document.getElementById('model-ans-content').style.display = 'block';
+              this.style.display = 'none';
+              if (typeof selectOption === 'function') selectOption(0);
+            };
+          }
+        };
+      }
+    })();
+
 </script>
+
 <script>
 
 // تشغيل موسيقى المقدمة عند ضغط زر دخول التطبيق، مع تدرّج الصوت ثم إيقافها.
