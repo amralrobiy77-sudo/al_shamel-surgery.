@@ -8350,8 +8350,8 @@ if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
         if (lower.includes('lange')) return 'Lange Surgery / Anatomy';
         if (lower.includes('campbell')) return 'Campbell-Walsh Urology';
         if (lower.includes('smith')) return "Smith & Tanagho's General Urology";
-        return srcText.split(/[,،(Ch.|p\.|Q\d)/i)[0].trim().slice(0, 45) || 'مصادر أخرى';
-      }
+        return srcText.split(',')[0].split('،')[0].trim().slice(0, 45) || 'مصادر أخرى';
+      };
 
       function classifyTrack(exam) {
         const text = ((exam.title || '') + ' ' + (exam.subtitle || '') + ' ' + (exam.category || '') + ' ' + (exam.id || '')).toLowerCase();
