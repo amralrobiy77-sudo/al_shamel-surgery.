@@ -383,6 +383,8 @@
               <button class="btn" onclick="adminAddQuestion()">+ إضافة سؤال لهذا الامتحان</button>
               <button class="btn" style="background:#198754" onclick="adminEditExam()">تعديل بيانات الامتحان</button>
               <button class="btn" style="background:#b02a37" onclick="adminDeleteExam()">حذف الامتحان المحدد</button>
+              <button class="btn" style="background:#0284c7" onclick="if(window.syncExamsToCloud){ window.syncExamsToCloud().then(()=>alert('✅ تم نشر الأسئلة للجميع في السحابة بنجاح!')).catch(e=>alert('❌ خطأ في النشر: '+e.message)); } else { alert('جاري الاتصال بـ Firebase...'); }">☁️ نشر الأسئلة للجميع</button>
+
             </div>
             <div class="card">
               <h3>إنشاء امتحان جديد</h3>
@@ -8022,45 +8024,86 @@ renderAdminPanel();
       }
     };
 
-    // 2. دالة رفع التعديلات إلى السحابة تلقائياً
-    window.syncExamsToCloud = async function() {
-      try {
-        await setDoc(examsDocRef, {
-          examsJson: JSON.stringify(window.EXAMS_DB || []),
-          updatedAt: Date.now()
-        });
-        console.log("تمت مزامنة الأسئلة مع السحابة بنجاح");
-      } catch (err) {
-        console.error("فشل رفع الأسئلة للسحابة:", err);
-        alert("تنبيه: تعذر الرفع للسحابة: " + err.message);
-      }
-    };
-
-    // ربط دالة الحفظ المحلية لتقوم بالرفع التلقائي للسحابة في كل مرة
-    if (typeof window.saveLocalExamEdits === "function") {
-      const originalSave = window.saveLocalExamEdits;
-      window.saveLocalExamEdits = function() {
-        originalSave.apply(this, arguments);
-        window.syncExamsToCloud();
-      };
-    }
-
-    // 3. استقبال التحديثات الفورية عند جميع الزملاء تلقائياً
-    onSnapshot(examsDocRef, (snap) => {
-      if (snap.exists() && snap.data().examsJson) {
-        try {
-          const cloudExams = JSON.parse(snap.data().examsJson);
-          if (Array.isArray(cloudExams) && cloudExams.length > 0) {
-            window.EXAMS_DB = cloudExams;
-            localStorage.setItem('alshamel_exams_db', JSON.stringify(cloudExams));
-            if (typeof window.renderAdminPanel === "function") window.renderAdminPanel();
-            if (typeof window.renderHomeExams === "function") window.renderHomeExams();
-          }
-        } catch (e) {
-          console.error("خطأ في قراءة بيانات السحابة:", e);
+          // دالة تنسيق المصادر ومنع ظهور [object Object]
+        function normalizeExamsSources(examsList) {
+          if (!Array.isArray(examsList)) return examsList;
+          examsList.forEach(ex => {
+            if (ex && Array.isArray(ex.questions)) {
+              ex.questions.forEach(q => {
+                if (q && q.source && typeof q.source === 'object') {
+                  const parts = [q.source.bookName, q.source.pageNumber, q.source.title, q.source.reference, q.source.page].filter(Boolean);
+                  q.source = parts.length ? parts.join(' — ') : Object.values(q.source).filter(v => typeof v === 'string').join(' — ');
+                }
+              });
+            }
+          });
+          return examsList;
         }
-      }
-    });
+
+        // قراءة أحدث نسخة امتحانات حقيقية من الذاكرة المحلية
+        function getLatestLocalExams() {
+          try {
+            const raw = localStorage.getItem('alshamel_exams_db');
+            if (raw) {
+              const parsed = JSON.parse(raw);
+              if (Array.isArray(parsed) && parsed.length > 0) return normalizeExamsSources(parsed);
+            }
+          } catch (e) {}
+          if (typeof EXAMS_DB !== 'undefined' && Array.isArray(EXAMS_DB) && EXAMS_DB.length > 0) return normalizeExamsSources(EXAMS_DB);
+          if (Array.isArray(window.EXAMS_DB) && window.EXAMS_DB.length > 0) return normalizeExamsSources(window.EXAMS_DB);
+          return null;
+        }
+
+        // 2. دالة رفع التعديلات إلى السحابة تلقائياً
+        let isUploadingToCloud = false;
+        window.syncExamsToCloud = async function() {
+          const latest = getLatestLocalExams();
+          if (!latest) return;
+          isUploadingToCloud = true;
+          try {
+            const jsonStr = JSON.stringify(latest);
+            localStorage.setItem('alshamel_exams_db', jsonStr);
+            await setDoc(examsDocRef, {
+              examsJson: jsonStr,
+              updatedAt: Date.now()
+            });
+            console.log("تمت مزامنة الأسئلة والحذف مع السحابة بنجاح");
+          } catch (err) {
+            console.error("فشل رفع الأسئلة للسحابة:", err);
+            alert("تنبيه: تعذر الرفع للسحابة: " + err.message);
+          } finally {
+            setTimeout(() => { isUploadingToCloud = false; }, 1200);
+          }
+        };
+
+        // ربط كل عملية حفظ محلية (إضافة، تعديل، حذف، استيراد) بالرفع التلقائي للسحابة
+        const origSetItem = localStorage.setItem.bind(localStorage);
+        localStorage.setItem = function(key, val) {
+          origSetItem(key, val);
+          if (key === 'alshamel_exams_db' && !isUploadingToCloud) {
+            window.syncExamsToCloud();
+          }
+        };
+
+        // 3. استقبال التحديثات الفورية عند جميع الزملاء تلقائياً
+        onSnapshot(examsDocRef, (snap) => {
+          if (isUploadingToCloud) return;
+          if (snap.exists() && snap.data().examsJson) {
+            try {
+              const cloudExams = normalizeExamsSources(JSON.parse(snap.data().examsJson));
+              if (Array.isArray(cloudExams) && cloudExams.length > 0) {
+                window.EXAMS_DB = cloudExams;
+                if (typeof EXAMS_DB !== 'undefined') EXAMS_DB = cloudExams;
+                origSetItem('alshamel_exams_db', JSON.stringify(cloudExams));
+                if (typeof window.renderAdminPanel === "function") window.renderAdminPanel();
+                if (typeof window.renderHomeExams === "function") window.renderHomeExams();
+              }
+            } catch (e) {
+              console.error("خطأ في قراءة بيانات السحابة:", e);
+            }
+          }
+        });
+
 
     return true;
   })();
@@ -8283,6 +8326,275 @@ if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
     navigator.serviceWorker.register('./sw.js').catch(function (err) { console.warn('PWA registration failed:', err); });
   });
 }
+      // === محرك التحليلات الذكي الشامل (13 محوراً + فصل المسارات + دمج الأوراق) ===
+    (function initAdvancedCycleAnalytics() {
+      function cleanSourceText(src) {
+        if (!src) return '';
+        if (typeof src === 'object') {
+          const parts = [src.bookName, src.pageNumber, src.title, src.reference, src.page].filter(Boolean);
+          return parts.length ? parts.join(' — ') : Object.values(src).filter(v => typeof v === 'string').join(' — ');
+        }
+        return String(src).trim();
+      }
+
+      function extractBookName(srcText) {
+        if (!srcText) return 'غير محدد';
+        const lower = srcText.toLowerCase();
+        if (lower.includes('schwartz')) return "Schwartz's Principles of Surgery";
+        if (lower.includes('sabiston')) return 'Sabiston Textbook of Surgery';
+        if (lower.includes('bailey')) return 'Bailey & Love Short Practice of Surgery';
+        if (lower.includes('sesap')) return 'SESAP (Surgical Education & Self-Assessment)';
+        if (lower.includes('rush')) return 'Rush University Review of Surgery';
+        if (lower.includes('pretest')) return 'PreTest Surgery';
+        if (lower.includes('absite')) return 'ABSITE Killer / Review';
+        if (lower.includes('lange')) return 'Lange Surgery / Anatomy';
+        if (lower.includes('campbell')) return 'Campbell-Walsh Urology';
+        if (lower.includes('smith')) return "Smith & Tanagho's General Urology";
+        return srcText.split(/[,،(Ch.|p\.|Q\d)/i)[0].trim().slice(0, 45) || 'مصادر أخرى';
+      }
+
+      function classifyTrack(exam) {
+        const text = ((exam.title || '') + ' ' + (exam.subtitle || '') + ' ' + (exam.category || '') + ' ' + (exam.id || '')).toLowerCase();
+        if (text.includes('يمن') || text.includes('yemen')) return { id: 'yemeni', label: 'البورد اليمني (جراحة عامة وفروعها)', desc: 'مسار البورد اليمني بخصوصيته السريرية والامتحانية' };
+        if (text.includes('مسالك') || text.includes('urology')) return { id: 'urology', label: 'التخصصات الدقيقة / المسالك البولية (Part 2)', desc: 'مسار تخصصي مستقل لا يُخلط بالجراحة العامة' };
+        if (text.includes('بكالوريوس') || text.includes('bachelor') || text.includes('طالب') || text.includes('طلاب')) return { id: 'undergrad', label: 'مسار البكالوريوس والتقييم الأساسي', desc: 'يركز على الأساسيات التشريحية والتشخيص الأولي' };
+        if (text.includes('ترفيع') || text.includes('مقيم') || text.includes('promotion') || text.includes('level')) return { id: 'promotion', label: 'المستويات الترفيعية والانتقالية', desc: 'تقييم الكفاءة السريرية بين سنوات التدريب' };
+        if (text.includes('part 2') || text.includes('part2') || text.includes('بارت تو') || text.includes('نهائي') || text.includes('final')) return { id: 'part2', label: 'الكتابي النهائي — البورد العربي (Part 2)', desc: 'مسار متقدم يركز على اتخاذ القرار الجراحي والمضاعفات وإدارة الحالات المعقدة' };
+        return { id: 'part1', label: 'الكتابي الأولي — البورد العربي (Part 1)', desc: 'مسار تأسيسي يربط العلوم الأساسية والمبادئ الجراحية العامة بين الدورات المتعاقبة' };
+      }
+
+      function getCycleKeyAndLabel(exam) {
+        const raw = ((exam.date || '') + ' ' + (exam.title || '') + ' ' + (exam.subtitle || '')).trim();
+        const dateMatch = raw.match(/(\d{1,2}[-/]\d{1,2}[-/]20\d{2})|((?:يناير|فبراير|مارس|أبريل|مايو|يونيو|يوليو|أغسطس|سبتمبر|أكتوبر|نوفمبر|ديسمبر|April|May|November|October)\s*20\d{2})/i);
+        let cycleName = dateMatch ? dateMatch[0] : (exam.title || 'دورة عامة').replace(/paper\s*[12]|الورقة\s*(الأولى|الثانية)|[-–]/gi, '').trim();
+        const yearMatch = raw.match(/20\d{2}/);
+        const sortYear = yearMatch ? parseInt(yearMatch[0], 10) : 2024;
+        const isLate = /نوفمبر|أكتوبر|ديسمبر|nov|oct|dec|10|11|12/i.test(raw) ? 2 : 1;
+        return { key: cycleName.toLowerCase(), label: cycleName, sortOrder: sortYear * 10 + isLate };
+      }
+
+      function estimateAIvsHuman(questions) {
+        if (!questions.length) return { label: 'غير كافٍ', detail: 'لا توجد أسئلة كافية' };
+        let longVignettes = 0, stepQuestions = 0, uniformLen = 0;
+        questions.forEach(q => {
+          const qt = (q.q || '');
+          if (qt.length > 220) longVignettes++;
+          if (/most appropriate next step|best initial|mechanism|except|least likely|الأكثر ملاءمة|الخطوة التالية/i.test(qt)) stepQuestions++;
+          if (Array.isArray(q.options) && q.options.length >= 4) {
+            const lens = q.options.map(o => String(o).length);
+            const avg = lens.reduce((a, b) => a + b, 0) / lens.length;
+            if (avg > 18 && Math.max(...lens) - Math.min(...lens) < 25) uniformLen++;
+          }
+        });
+        const total = questions.length;
+        const aiScore = Math.round(((longVignettes / total) * 40) + ((stepQuestions / total) * 35) + ((uniformLen / total) * 25));
+        if (aiScore >= 55) return { label: `صياغة حديثة / مدعومة بالـ AI (${aiScore}%)`, detail: 'تتميز بسيناريوهات سريرية طويلة، خيارات متقاربة الطول، وأسئلة استنتاجية متعددة الخطوات.' };
+        if (aiScore >= 32) return { label: `نمط هجين: لجان بشرية + تنقيح حديث (${aiScore}%)`, detail: 'يجمع بين الأسئلة الكلاسيكية المباشرة للجان وسيناريوهات سريرية حديثة.' };
+        return { label: `صياغة لجان امتحانية بشرية تقليدية (${100 - aiScore}% بشري)`, detail: 'أسئلة مباشرة مركزة على الحقائق الجراحية والأرقام الدقيقة من المراجع المعتمدة.' };
+      }
+
+      function renderEnhancedAnalytics(selectedTrackId) {
+        const host = document.getElementById('cycle-analysis-content') || document.querySelector('#screen-cycle-analysis .analysis-body, #screen-cycle-analysis .container, #screen-cycle-analysis');
+        if (!host) return;
+
+        let exams = [];
+        try { exams = JSON.parse(localStorage.getItem('alshamel_exams_db') || '[]'); } catch (e) {}
+        if (!exams.length && typeof EXAMS_DB !== 'undefined') exams = EXAMS_DB;
+
+        const tracksMap = {};
+        exams.forEach(ex => {
+          if (!ex || !Array.isArray(ex.questions) || !ex.questions.length) return;
+          const tr = classifyTrack(ex);
+          if (!tracksMap[tr.id]) tracksMap[tr.id] = { ...tr, exams: [] };
+          tracksMap[tr.id].exams.push(ex);
+        });
+
+        const availableTracks = Object.values(tracksMap);
+        if (!availableTracks.length) return;
+        const activeTrack = tracksMap[selectedTrackId] || availableTracks[0];
+
+        // تجميع Paper 1 و Paper 2 لنفس الدورة في هذا المسار
+        const cyclesMap = {};
+        activeTrack.exams.forEach(ex => {
+          const cInfo = getCycleKeyAndLabel(ex);
+          if (!cyclesMap[cInfo.key]) cyclesMap[cInfo.key] = { ...cInfo, papers: [], questions: [] };
+          cyclesMap[cInfo.key].papers.push(ex.title || 'ورقة امتحانية');
+          cyclesMap[cInfo.key].questions.push(...ex.questions);
+        });
+
+        const cycles = Object.values(cyclesMap).sort((a, b) => a.sortOrder - b.sortOrder);
+
+        // حساب الإحصائيات التراكمية لكل الدورات في هذا المسار
+        const cumulativeTopics = {};
+        cycles.forEach(c => {
+          c.topicCounts = {};
+          c.bookCounts = {};
+          c.questions.forEach(q => {
+            const topic = (q.topic || q.category || q.subject || 'جراحة عامة متنوعة').trim();
+            c.topicCounts[topic] = (c.topicCounts[topic] || 0) + 1;
+            cumulativeTopics[topic] = (cumulativeTopics[topic] || 0) + 1;
+            const bName = extractBookName(cleanSourceText(q.source));
+            c.bookCounts[bName] = (c.bookCounts[bName] || 0) + 1;
+          });
+        });
+
+        const cumSorted = Object.entries(cumulativeTopics).sort((a, b) => b[1] - a[1]);
+
+        let html = `
+          <div class="analysis-card" style="background:linear-gradient(135deg,#1e3a8a,#2563eb);color:#fff;border-radius:12px;padding:14px;margin-bottom:12px;">
+            <div style="font-weight:bold;font-size:15px;margin-bottom:8px;">اختر المسار الامتحاني (فصل تام ومنع الخلط):</div>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;">
+              ${availableTracks.map(t => `
+                <button type="button" onclick="window.__selectAnalyticsTrack('${t.id}')" style="padding:7px 11px;border-radius:20px;border:none;font-size:12px;font-weight:bold;cursor:pointer;background:${t.id === activeTrack.id ? '#fbbf24' : 'rgba(255,255,255,0.2)'};color:${t.id === activeTrack.id ? '#111' : '#fff'};">
+                  ${t.label}
+                </button>
+              `).join('')}
+            </div>
+            <div style="font-size:12px;margin-top:8px;opacity:0.95;">📌 <b>خصوصية المسار:</b> ${activeTrack.desc}</div>
+          </div>
+        `;
+
+        cycles.slice().reverse().forEach((c, revIdx) => {
+          const actualIdx = cycles.length - 1 - revIdx;
+          const prevCycle = actualIdx > 0 ? cycles[actualIdx - 1] : null;
+          const nextCycle = actualIdx < cycles.length - 1 ? cycles[actualIdx + 1] : null;
+          const totalQ = c.questions.length;
+
+          const topBooks = Object.entries(c.bookCounts).sort((a, b) => b[1] - a[1]);
+          const topTopics = Object.entries(c.topicCounts).sort((a, b) => b[1] - a[1]);
+          const aiAnalysis = estimateAIvsHuman(c.questions);
+
+          // مقارنة التغيير عن الدورة السابقة
+          let changesHtml = '<span style="color:#666;">هذه أقدم دورة مسجلة في هذا المسار (نقطة الأساس للمقارنة).</span>';
+          if (prevCycle) {
+            const diffs = topTopics.slice(0, 5).map(([t, cnt]) => {
+              const curPct = Math.round((cnt / totalQ) * 100);
+              const prevCnt = prevCycle.topicCounts[t] || 0;
+              const prevPct = Math.round((prevCnt / prevCycle.questions.length) * 100);
+              const diff = curPct - prevPct;
+              const arrow = diff > 0 ? `<span style="color:#16a34a;font-weight:bold;">↑ +${diff}%</span>` : (diff < 0 ? `<span style="color:#dc2626;font-weight:bold;">↓ ${diff}%</span>` : `<span style="color:#666;">= ثابت</span>`);
+              return `• <b>${t}:</b> ${curPct}% (${arrow} مقارنة بـ ${prevCycle.label})`;
+            });
+                        changesHtml = diffs.join('<br>');
+          }
+
+          // توقعات الدورة التالية بناءً على السابقة + التراكمي
+          const underTested = cumSorted.filter(([t]) => (c.topicCounts[t] || 0) <= Math.ceil(totalQ * 0.05)).slice(0, 3).map(([t]) => t);
+          const coreTopics = cumSorted.slice(0, 3).map(([t]) => t);
+
+          html += `
+            <div class="analysis-card" style="border-top:4px solid #2563eb;margin-bottom:14px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
+                <h3 style="margin:0;color:#1e3a8a;font-size:16px;">📅 دورة: ${c.label}</h3>
+                <span style="background:#dbeafe;color:#1e40af;padding:3px 10px;border-radius:12px;font-size:12px;font-weight:bold;">إجمالي الأسئلة المجمّعة: ${totalQ} سؤال</span>
+              </div>
+              <div style="font-size:12px;color:#475569;margin:4px 0 10px;">
+                <b>الأوراق المدمجة في هذه الدورة:</b> ${c.papers.join(' + ')}
+                ${prevCycle ? ` | <b>السابقة:</b> ${prevCycle.label}` : ''}
+                ${nextCycle ? ` | <b>اللاحقة:</b> ${nextCycle.label}` : ''}
+              </div>
+
+              <div style="background:#f8fafc;padding:10px;border-radius:8px;margin-bottom:8px;">
+                <b style="color:#0f172a;">1️⃣ أكثر مصدر/كتاب أتى منه الامتحان:</b>
+                <div style="font-size:12.5px;margin-top:4px;line-height:1.7;">
+                  ${topBooks.slice(0, 4).map(([b, n], i) => `${i === 0 ? '🏆' : '📘'} <b>${b}:</b> ${n} سؤال (${Math.round((n / totalQ) * 100)}%)`).join('<br>')}
+                </div>
+              </div>
+
+              <div style="background:#f8fafc;padding:10px;border-radius:8px;margin-bottom:8px;">
+                <b style="color:#0f172a;">2️⃣ أهم المواضيع التي أتى منها الامتحان وما يجب التركيز عليه:</b>
+                <div style="font-size:12.5px;margin-top:4px;line-height:1.7;">
+                  ${topTopics.slice(0, 5).map(([t, n], i) => `${i + 1}. <b>${t}:</b> ${n} سؤال (${Math.round((n / totalQ) * 100)}%) ${i < 2 ? '— <span style="color:#dc2626;font-weight:bold;">تركيز حتمي (High-Yield)</span>' : ''}`).join('<br>')}
+                </div>
+              </div>
+
+              <div style="background:#f8fafc;padding:10px;border-radius:8px;margin-bottom:8px;">
+                <b style="color:#0f172a;">3️⃣ التغيير الحاصل مقارنة بالدورة السابقة:</b>
+                <div style="font-size:12.5px;margin-top:4px;line-height:1.7;">${changesHtml}</div>
+              </div>
+
+              <div style="background:#fffbeb;border-right:4px solid #f59e0b;padding:10px;border-radius:8px;margin-bottom:8px;">
+                <b style="color:#92400e;">4️⃣ توقعات الدورة القادمة (مقارنة بالسابقة وبكل الدورات التراكمية):</b>
+                <div style="font-size:12.5px;margin-top:4px;line-height:1.7;color:#78350f;">
+                  • <b>وفقاً للامتحان السابق (تعويض النقص):</b> يتوقع ارتفاع أسئلة <b>${underTested.length ? underTested.join('، ') : 'المواضيع الأقل ظهوراً'}</b> لأنها لم تُستنزف في هذه الدورة.<br>
+                  • <b>وفقاً لكل الدورات السابقة (الثوابت التراكمية):</b> تظل مواضيع <b>${coreTopics.join('، ')}</b> العمود الفقري الثابت في كل دورة.
+                </div>
+              </div>
+
+              <div style="background:#f0fdf4;border-right:4px solid #16a34a;padding:10px;border-radius:8px;margin-bottom:8px;">
+                <b style="color:#166534;">5️⃣ تحليل نمط الصياغة (AI أم بشري) وعمق الأسئلة:</b>
+                <div style="font-size:12.5px;margin-top:4px;line-height:1.7;color:#14532d;">
+                  • <b>مؤشر الصياغة:</b> <b>${aiAnalysis.label}</b> — ${aiAnalysis.detail}
+                </div>
+              </div>
+
+              <div style="background:#f1f5f9;padding:10px;border-radius:8px;font-size:12.5px;line-height:1.7;">
+                <b>6️⃣ الخطة المستقبلية ونصائح للممتحنين:</b><br>
+                • <b>توزيع الوقت:</b> خصص <b>60%</b> من وقتك لأعلى 3 مواضيع (${topTopics.slice(0, 3).map(x => x[0]).join('، ')})، و<b>30%</b> للمواضيع المتوقعة تعويضياً، و<b>10%</b> لمراجعة تجميعات المرجع الأول (${topBooks[0] ? topBooks[0][0] : 'Schwartz'}).<br>
+                • <b>نصيحة ذهبية:</b> ادرس الجداول والأرقام الحدية (Cut-off values) وخطوات التدبير الأولي (Initial vs Definitive management) في المرجع المتصدر أعلاه، فمعظم أسئلة التمييز تأتي منها.
+              </div>
+            </div>
+          `;
+        });
+
+        host.innerHTML = html;
+      }
+
+      window.__selectAnalyticsTrack = function(trackId) {
+        renderEnhancedAnalytics(trackId);
+      };
+
+      const origShow = window.showScreen;
+      if (typeof origShow === 'function') {
+        window.showScreen = function(id) {
+          const res = origShow.apply(this, arguments);
+          if (id === 'screen-cycle-analysis') {
+            setTimeout(() => renderEnhancedAnalytics(), 50);
+          }
+          return res;
+        };
+      }
+    })();
+    // === الحفاظ على كامل التفاصيل والشرح والمصادر دون اختصار ===
+    (function preserveFullExplanations() {
+      function enrichQuestionDetails(q) {
+        if (!q || typeof q !== 'object') return;
+        const extraExp = q.explanation || q.rationale || q.details || q.detail || q.comment || q.analysis || '';
+        if (extraExp && typeof extraExp === 'string') {
+          if (!Array.isArray(q.exp) || q.exp.join('').trim().length < extraExp.trim().length) {
+            q.exp = [extraExp.trim()];
+          }
+        }
+        const extraPearl = q.pearl || q.takeHome || q.summary || q.note || q.keyPoint || '';
+        if (extraPearl && typeof extraPearl === 'string' && !q.pearl) {
+          q.pearl = extraPearl.trim();
+        }
+        if (q.source && typeof q.source === 'object') {
+          const parts = [q.source.bookName, q.source.pageNumber, q.source.title, q.source.reference, q.source.page].filter(Boolean);
+          q.source = parts.length ? parts.join(' — ') : Object.values(q.source).filter(v => typeof v === 'string').join(' — ');
+        }
+      }
+
+      function patchAllLocalExams() {
+        try {
+          const raw = localStorage.getItem('alshamel_exams_db');
+          if (!raw) return;
+          const list = JSON.parse(raw);
+          if (!Array.isArray(list)) return;
+          list.forEach(ex => {
+            if (ex && Array.isArray(ex.questions)) ex.questions.forEach(enrichQuestionDetails);
+          });
+          localStorage.setItem('alshamel_exams_db', JSON.stringify(list));
+          if (typeof EXAMS_DB !== 'undefined') EXAMS_DB = list;
+          window.EXAMS_DB = list;
+        } catch (e) {}
+      }
+
+      patchAllLocalExams();
+      setInterval(patchAllLocalExams, 2500);
+    })();
+
+
 </script>
 </body>
 </html>
