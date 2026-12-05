@@ -8583,6 +8583,53 @@ if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
       setInterval(formatRichExplanation, 400);
     })();
   }
+      (function unifyStorageAndCloudSync() {
+      const REAL_KEY = 'alshamel_exam_database_v1';
+
+      function cleanOptionValue(opt) {
+        if (typeof opt === 'string') return opt;
+        if (opt && typeof opt === 'object') {
+          return opt.text || opt.label || opt.option || opt.value || opt.en || opt.ar || Object.values(opt).find(v => typeof v === 'string') || '';
+        }
+        return String(opt || '');
+      }
+
+      function syncBothKeysAndClean() {
+        try {
+          const raw = localStorage.getItem(REAL_KEY);
+          if (!raw) return;
+          const list = JSON.parse(raw);
+          if (!Array.isArray(list) || list.length === 0) return;
+
+          let changed = false;
+          list.forEach(ex => {
+            if (ex && Array.isArray(ex.questions)) {
+              ex.questions.forEach(q => {
+                if (Array.isArray(q.options)) {
+                  q.options = q.options.map(o => {
+                    const c = cleanOptionValue(o);
+                    if (c !== o) changed = true;
+                    return c;
+                  });
+                }
+              });
+            }
+          });
+
+          const cleanStr = JSON.stringify(list);
+          if (changed) localStorage.setItem(REAL_KEY, cleanStr);
+          if (localStorage.getItem('alshamel_exams_db') !== cleanStr) {
+            localStorage.setItem('alshamel_exams_db', cleanStr);
+            if (typeof window.syncExamsToCloud === 'function') window.syncExamsToCloud();
+          }
+          window.EXAMS_DB = list;
+        } catch (e) {}
+      }
+
+      syncBothKeysAndClean();
+      setInterval(syncBothKeysAndClean, 2000);
+    })();
+
 
 </script>
 </body>
