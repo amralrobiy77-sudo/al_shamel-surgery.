@@ -8555,45 +8555,34 @@ if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
         };
       }
     })();
-    // === الحفاظ على كامل التفاصيل والشرح والمصادر دون اختصار ===
-    (function preserveFullExplanations() {
-      function enrichQuestionDetails(q) {
-        if (!q || typeof q !== 'object') return;
-        const extraExp = q.explanation || q.rationale || q.details || q.detail || q.comment || q.analysis || '';
-        if (extraExp && typeof extraExp === 'string') {
-          if (!Array.isArray(q.exp) || q.exp.join('').trim().length < extraExp.trim().length) {
-            q.exp = [extraExp.trim()];
-          }
-        }
-        const extraPearl = q.pearl || q.takeHome || q.summary || q.note || q.keyPoint || '';
-        if (extraPearl && typeof extraPearl === 'string' && !q.pearl) {
-          q.pearl = extraPearl.trim();
-        }
-        if (q.source && typeof q.source === 'object') {
-          const parts = [q.source.bookName, q.source.pageNumber, q.source.title, q.source.reference, q.source.page].filter(Boolean);
-          q.source = parts.length ? parts.join(' — ') : Object.values(q.source).filter(v => typeof v === 'string').join(' — ');
+    
+  {
+    (function styleExplanationCards() {
+      function formatRichExplanation() {
+        const expBox = document.querySelector('#exam-question-container .exp-box, #exam-question-container [id*="exp"], #exam-question-container [class*="explanation"]');
+        if (!expBox || expBox.dataset.styled === '1') return;
+        const rawText = expBox.innerText || '';
+        if (!rawText.trim()) return;
+
+        
+        const lines = rawText.split(/(?=\b[A-E]\.\s)/g);
+        if (lines.length > 1) {
+          expBox.innerHTML = lines.map(part => {
+            const p = part.trim();
+            if (!p) return '';
+            const isRight = /(?:^|\s|[:|])(صح|صحيح|Correct)(?:[:\s|]|$)/i.test(p);
+            const bg = isRight ? '#dcfce7' : '#fee2e2';
+            const border = isRight ? '#16a34a' : '#dc2626';
+            const icon = isRight ? '✅' : '❌';
+            return `<div style="background:${bg};border-right:4px solid ${border};padding:10px 12px;border-radius:8px;margin-bottom:8px;line-height:1.7;color:#111;">${icon} ${p}</div>`;
+          }).join('');
+          expBox.dataset.styled = '1';
         }
       }
 
-      function patchAllLocalExams() {
-        try {
-          const raw = localStorage.getItem('alshamel_exams_db');
-          if (!raw) return;
-          const list = JSON.parse(raw);
-          if (!Array.isArray(list)) return;
-          list.forEach(ex => {
-            if (ex && Array.isArray(ex.questions)) ex.questions.forEach(enrichQuestionDetails);
-          });
-          localStorage.setItem('alshamel_exams_db', JSON.stringify(list));
-          if (typeof EXAMS_DB !== 'undefined') EXAMS_DB = list;
-          window.EXAMS_DB = list;
-        } catch (e) {}
-      }
-
-      patchAllLocalExams();
-      setInterval(patchAllLocalExams, 2500);
+      setInterval(formatRichExplanation, 400);
     })();
-
+  }
 
 </script>
 </body>
