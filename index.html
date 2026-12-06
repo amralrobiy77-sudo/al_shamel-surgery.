@@ -8004,6 +8004,7 @@ async function activateApp() {
           </script>
  <script type="module">
   import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
+  import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js";
   import { getFirestore, doc, getDoc, runTransaction, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
 
   const firebaseConfig = {
@@ -8017,6 +8018,10 @@ async function activateApp() {
 
   window.firebaseReady = (async () => {
     const app = initializeApp(firebaseConfig);
+    // Firestore Rules الشائعة تمنع الكتابة للزائر غير المصادق؛
+    // تسجيل الدخول المجهول يمنح التطبيق هوية Firebase آمنة دون طلب حساب من المستخدم.
+    const auth = getAuth(app);
+    await signInAnonymously(auth);
     const db = getFirestore(app);
     const examsDocRef = doc(db, "app_data", "exams");
 
