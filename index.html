@@ -8042,17 +8042,24 @@ renderAdminPanel();
 
         // قراءة أحدث نسخة امتحانات حقيقية من الذاكرة المحلية
         function getLatestLocalExams() {
-          try {
-            const raw = localStorage.getItem('alshamel_exams_db');
-            if (raw) {
-              const parsed = JSON.parse(raw);
-              if (Array.isArray(parsed) && parsed.length > 0) return normalizeExamsSources(parsed);
-            }
-          } catch (e) {}
-          if (typeof EXAMS_DB !== 'undefined' && Array.isArray(EXAMS_DB) && EXAMS_DB.length > 0) return normalizeExamsSources(EXAMS_DB);
-          if (Array.isArray(window.EXAMS_DB) && window.EXAMS_DB.length > 0) return normalizeExamsSources(window.EXAMS_DB);
-          return null;
+  try {
+    const keys = Object.keys(localStorage).filter(k => k.startsWith('alshamel_exam'));
+    for (const k of keys) {
+      const raw = localStorage.getItem(k);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return normalizeExamsSources(parsed);
         }
+      }
+    }
+  } catch (e) {}
+  if (typeof EXAMS_DB !== 'undefined' && Array.isArray(EXAMS_DB) && EXAMS_DB.length > 0) return normalizeExamsSources(EXAMS_DB);
+  if (Array.isArray(window.EXAMS_DB) && window.EXAMS_DB.length > 0) return normalizeExamsSources(window.EXAMS_DB);
+  return null;
+}
+
+        
 
         // 2. دالة رفع التعديلات إلى السحابة تلقائياً
         let isUploadingToCloud = false;
