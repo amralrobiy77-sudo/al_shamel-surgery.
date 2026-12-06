@@ -7939,7 +7939,7 @@ async function activateApp() {
         if(!parsed.length) throw new Error('المجموعة فارغة.');
         return parsed;
     }
-    function adminBulkImportQuestions() {
+    async function adminBulkImportQuestions() {
         const exam=adminCurrentExam();
         const box=document.getElementById('admin-bulk-questions');
         const status=document.getElementById('admin-bulk-import-status');
@@ -7972,10 +7972,24 @@ async function activateApp() {
         if(!confirm(preview)) return;
         if(!Array.isArray(exam.questions)) exam.questions=[];
         exam.questions.push(...prepared);
-        saveLocalExamEdits(); if (typeof window.syncExamsToCloud === 'function') window.syncExamsToCloud();
-renderAdminPanel();
-        box.value=''; status.style.color='#176b45'; status.textContent='تمت إضافة '+prepared.length+' سؤالاً بنجاح إلى هذا الجهاز. صدّر نسخة JSON احتياطية بعد الانتهاء.';
-        alert('تم استيراد '+prepared.length+' سؤالاً. ملاحظة: الحفظ في هذه النسخة محلي على هذا الجهاز فقط، وليس مزامنة Firebase.');
+        // امنع الرفع التلقائي المتوازي؛ سننتظر الرفع هنا ونُظهر نتيجته الفعلية.
+        window.__suppressExamAutoSync = true;
+        try { saveLocalExamEdits(); } finally { window.__suppressExamAutoSync = false; }
+        let cloudStatus = 'تم الحفظ محلياً فقط؛ Firebase غير جاهز بعد.';
+        try {
+            if (window.firebaseReady) await window.firebaseReady;
+            if (typeof window.syncExamsToCloud !== 'function') throw new Error('وحدة Firebase لم تُحمّل.');
+            const synced = await window.syncExamsToCloud({silent:true});
+            cloudStatus = synced
+                ? 'تمت مزامنة المجموعة مع Firebase بنجاح.'
+                : 'تم الحفظ محلياً، لكن تعذرت مزامنة Firebase. راجع إعدادات Firestore والصلاحيات.';
+        } catch (syncError) {
+            console.error('Bulk import Firebase sync failed:', syncError);
+            cloudStatus = 'تم الحفظ محلياً، لكن تعذرت مزامنة Firebase: ' + syncError.message;
+        }
+	renderAdminPanel();
+	    box.value=''; status.style.color=cloudStatus.includes('بنجاح') ? '#176b45' : '#a66'; status.textContent='تمت إضافة '+prepared.length+' سؤالاً. '+cloudStatus;
+        alert('تم استيراد '+prepared.length+' سؤالاً.\n\n'+cloudStatus);
     }
     function adminDeleteQuestion(index) { const e=adminCurrentExam(); if(!e || !confirm('هل تريد حذف هذا السؤال؟'))return; e.questions.splice(index,1); saveLocalExamEdits(); renderAdminPanel(); }
     function adminExportData() {
@@ -7990,7 +8004,7 @@ renderAdminPanel();
           </script>
  <script type="module">
   import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
-  import { getFirestore, doc, runTransaction, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
+  import { getFirestore, doc, getDoc, runTransaction, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
 
   const firebaseConfig = {
     apiKey: "AIzaSyB5PdtkHzA0Y4DdaPhuAoJH0YX2QS3iBt4",
@@ -8042,28 +8056,30 @@ renderAdminPanel();
 
         // قراءة أحدث نسخة امتحانات حقيقية من الذاكرة المحلية
         function getLatestLocalExams() {
-  try {
-    const keys = Object.keys(localStorage).filter(k => k.startsWith('alshamel_exam'));
-    for (const k of keys) {
-      const raw = localStorage.getItem(k);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return normalizeExamsSources(parsed);
+          // v1 هو المصدر المحلي الأساسي؛ لا نعتمد على ترتيب Object.keys
+          // لأن ترتيب المفاتيح قد يعيد نسخة سحابية قديمة بالخطأ.
+          const keys = ['alshamel_exam_database_v1', 'alshamel_exams_db'];
+          for (const key of keys) {
+            try {
+              const raw = localStorage.getItem(key);
+              if (!raw) continue;
+              const parsed = JSON.parse(raw);
+              if (Array.isArray(parsed) && parsed.length > 0) return normalizeExamsSources(parsed);
+            } catch (e) {
+              console.warn('تعذر قراءة النسخة المحلية من', key, e);
+            }
+          }
+          if (typeof EXAMS_DB !== 'undefined' && Array.isArray(EXAMS_DB) && EXAMS_DB.length > 0) return normalizeExamsSources(EXAMS_DB);
+          if (Array.isArray(window.EXAMS_DB) && window.EXAMS_DB.length > 0) return normalizeExamsSources(window.EXAMS_DB);
+          return null;
         }
-      }
-    }
-  } catch (e) {}
-  if (typeof EXAMS_DB !== 'undefined' && Array.isArray(EXAMS_DB) && EXAMS_DB.length > 0) return normalizeExamsSources(EXAMS_DB);
-  if (Array.isArray(window.EXAMS_DB) && window.EXAMS_DB.length > 0) return normalizeExamsSources(window.EXAMS_DB);
-  return null;
-}
 
     // 2. دالة رفع التعديلات إلى السحابة تلقائياً (مقسمة لأجزاء لتجاوز حد 1MB)
   let isUploadingToCloud = false;
-  window.syncExamsToCloud = async function() {
+  window.syncExamsToCloud = async function(options = {}) {
+    const silent = options && options.silent === true;
     const latest = getLatestLocalExams();
-    if (!latest || !Array.isArray(latest) || latest.length === 0) return;
+    if (!latest || !Array.isArray(latest) || latest.length === 0) return false;
     isUploadingToCloud = true;
     try {
       const jsonStr = JSON.stringify(latest);
@@ -8084,12 +8100,14 @@ renderAdminPanel();
         updatedAt: Date.now()
       });
       console.log("تمت مزامنة الأسئلة مع السحابة بنجاح (" + totalChunks + " أجزاء)");
-      alert("✅ تم رفع ومزامنة جميع الأسئلة (" + latest.length + " امتحانات) إلى السحابة بنجاح!");
+      if (!silent) alert("✅ تم رفع ومزامنة جميع الأسئلة (" + latest.length + " امتحانات) إلى Firebase بنجاح!");
+      return true;
     } catch (err) {
       console.error("فشل رفع الأسئلة للسحابة:", err);
-      alert("⚠️ تنبيه: تعذر الرفع للسحابة: " + err.message);
+      if (!silent) alert("⚠️ تعذر رفع الأسئلة إلى Firebase: " + err.message);
+      return false;
     } finally {
-      setTimeout(() => { isUploadingToCloud = false; }, 1200);
+      isUploadingToCloud = false;
     }
   };
 
@@ -8097,7 +8115,7 @@ renderAdminPanel();
   const origSetItem = localStorage.setItem.bind(localStorage);
   localStorage.setItem = function(key, val) {
     origSetItem(key, val);
-    if (key && key.startsWith('alshamel_exam') && !isUploadingToCloud) {
+    if (key && key.startsWith('alshamel_exam') && !isUploadingToCloud && !window.__suppressExamAutoSync) {
       window.syncExamsToCloud();
     }
   };
@@ -8113,9 +8131,10 @@ renderAdminPanel();
         let combined = "";
         for (let i = 0; i < meta.totalChunks; i++) {
           const partSnap = await getDoc(doc(db, "app_data", "exams_chunk_" + i));
-          if (partSnap.exists() && partSnap.data().data) {
-            combined += partSnap.data().data;
+          if (!partSnap.exists() || typeof partSnap.data().data !== 'string') {
+            throw new Error('جزء مفقود من بيانات الأسئلة السحابية: ' + i);
           }
+          combined += partSnap.data().data;
         }
         fullJson = combined;
       } else if (meta.examsJson) {
@@ -8127,7 +8146,10 @@ renderAdminPanel();
         if (Array.isArray(cloudExams) && cloudExams.length > 0) {
           window.EXAMS_DB = cloudExams;
           if (typeof EXAMS_DB !== 'undefined') EXAMS_DB = cloudExams;
-          origSetItem('alshamel_exams_db', JSON.stringify(cloudExams));
+          const cloudJson = JSON.stringify(cloudExams);
+          // تحديث المفتاحين يمنع رجوع التطبيق إلى نسخة محلية قديمة بعد إعادة الفتح.
+          origSetItem('alshamel_exam_database_v1', cloudJson);
+          origSetItem('alshamel_exams_db', cloudJson);
           if (typeof window.renderAdminPanel === "function") window.renderAdminPanel();
           if (typeof window.renderHomeExams === "function") window.renderHomeExams();
         }
