@@ -8907,6 +8907,92 @@ if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
       setInterval(syncBothKeysAndClean, 2000);
     })();
 
+    (function fastCloudSyncAndChunkReader() {
+      const REAL_KEY = 'alshamel_exam_database_v1';
+
+      function hookFastPublishButton() {
+        const btns = Array.from(document.querySelectorAll('#screen-admin button'));
+        const pubBtn = btns.find(b => /نشر|Firebase/i.test(b.innerText || ''));
+        if (!pubBtn || pubBtn.dataset.fastHooked === '1') return;
+        pubBtn.dataset.fastHooked = '1';
+        pubBtn.onclick = async function(e) {
+          e.preventDefault();
+          e.stopPropagation();
+          pubBtn.innerText = '⚡ جاري النشر السريع...';
+          pubBtn.disabled = true;
+          try {
+            const raw = localStorage.getItem(REAL_KEY);
+            if (raw) {
+              localStorage.setItem('alshamel_exams_db', raw);
+              if (typeof window.syncExamsToCloud === 'function') {
+                await window.syncExamsToCloud();
+              }
+            }
+            pubBtn.innerText = '✅ تم النشر للجميع بنجاح!';
+          } catch (err) {
+            pubBtn.innerText = '⚠️ تعذر النشر، أعد المحاولة';
+          } finally {
+            setTimeout(() => {
+              pubBtn.innerText = '☁️ نشر الأسئلة للجميع (سريع)';
+              pubBtn.disabled = false;
+            }, 2000);
+          }
+        };
+      }
+      setInterval(hookFastPublishButton, 1200);
+
+      async function pullLatestChunksViaRest() {
+        try {
+          const url = 'https://googleapis.com';
+          const res = await fetch(url);
+          if (!res.ok) return;
+          const json = await res.json();
+          if (!Array.isArray(json.documents)) return;
+
+          let maxTime = Number(localStorage.getItem('alshamel_last_cloud_ts') || 0);
+          let mainJson = null;
+          const chunks = [];
+
+          json.documents.forEach(doc => {
+            const docId = doc.name.split('/').pop();
+            const f = doc.fields || {};
+            const ts = Number((f.updatedAt && (f.updatedAt.integerValue || f.updatedAt.doubleValue)) || 0);
+            if (docId.startsWith('exams_chunk_') && f.data && f.data.stringValue) {
+              const idx = Number((f.index && f.index.integerValue) || 0);
+              chunks.push({ index: idx, data: f.data.stringValue, ts });
+            } else if (docId === 'exams' && f.examsJson && f.examsJson.stringValue && ts > maxTime) {
+              mainJson = f.examsJson.stringValue;
+              maxTime = ts;
+            }
+          });
+
+          if (chunks.length > 0) {
+            chunks.sort((a, b) => a.index - b.index);
+            const cTime = Math.max(...chunks.map(c => c.ts));
+            if (cTime >= maxTime) {
+              mainJson = chunks.map(c => c.data).join('');
+              maxTime = cTime;
+            }
+          }
+
+          if (mainJson && maxTime > Number(localStorage.getItem('alshamel_last_cloud_ts') || 0)) {
+            const parsed = JSON.parse(mainJson);
+            if (Array.isArray(parsed) && parsed.length > 0) {
+              localStorage.setItem(REAL_KEY, mainJson);
+              localStorage.setItem('alshamel_exams_db', mainJson);
+              localStorage.setItem('alshamel_last_cloud_ts', String(maxTime));
+              window.EXAMS_DB = parsed;
+              if (typeof EXAMS_DB !== 'undefined') EXAMS_DB = parsed;
+              if (typeof window.renderHomeExams === 'function') window.renderHomeExams();
+              if (typeof window.renderAdminPanel === 'function') window.renderAdminPanel();
+            }
+          }
+        } catch (e) {}
+      }
+
+      setTimeout(pullLatestChunksViaRest, 1000);
+      setInterval(pullLatestChunksViaRest, 7000);
+    })();
 
 </script>
 </body>
