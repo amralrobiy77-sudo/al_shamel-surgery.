@@ -8005,7 +8005,7 @@ async function activateApp() {
  <script type="module">
   import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
   import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js";
-  import { getFirestore, doc, getDoc, runTransaction, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
+  import { getFirestore, doc, getDoc, runTransaction, setDoc, writeBatch, onSnapshot } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
 
   const firebaseConfig = {
     apiKey: "AIzaSyB5PdtkHzA0Y4DdaPhuAoJH0YX2QS3iBt4",
@@ -8079,6 +8079,44 @@ async function activateApp() {
           return null;
         }
 
+    // رفع كل سؤال كمستند مستقل ليسهل فتحه والبحث فيه من لوحة Firebase.
+    async function syncQuestionsCollection(examsList) {
+      let batch = writeBatch(db), operations = 0, total = 0;
+      const commit = async () => {
+        if (!operations) return;
+        await batch.commit();
+        batch = writeBatch(db);
+        operations = 0;
+      };
+      for (const exam of examsList) {
+        if (!exam || !Array.isArray(exam.questions)) continue;
+        for (let index = 0; index < exam.questions.length; index++) {
+          const q = normalizeQuestion(exam.questions[index]);
+          if (!q.q) continue;
+          const questionId = String(q.id ?? index + 1);
+          const safeId = encodeURIComponent(String(exam.id || 'exam') + '__' + questionId);
+          const questionRef = doc(db, 'questions', safeId);
+          batch.set(questionRef, {
+            examId: String(exam.id || ''),
+            examTitle: String(exam.title || ''),
+            questionId,
+            q: String(q.q),
+            options: Array.isArray(q.options) ? q.options.map(v => String(v ?? '')) : [],
+            correct: Number.isInteger(q.correct) ? q.correct : Number(q.correct) || 0,
+            exp: Array.isArray(q.exp) ? q.exp.map(v => String(v ?? '')) : [],
+            note: String(q.note || ''),
+            source: typeof q.source === 'string' ? q.source : String(q.source || ''),
+            updated_at: new Date().toISOString()
+          }, { merge: true });
+          operations++;
+          total++;
+          if (operations >= 450) await commit();
+        }
+      }
+      await commit();
+      return total;
+    }
+
     // 2. دالة رفع التعديلات إلى السحابة تلقائياً (مقسمة لأجزاء لتجاوز حد 1MB)
   let isUploadingToCloud = false;
   window.syncExamsToCloud = async function(options = {}) {
@@ -8102,9 +8140,11 @@ async function activateApp() {
       await setDoc(examsDocRef, {
         isChunked: true,
         totalChunks: totalChunks,
+        questionsCollection: 'questions',
         updatedAt: Date.now()
       });
-      console.log("تمت مزامنة الأسئلة مع السحابة بنجاح (" + totalChunks + " أجزاء)");
+      const directQuestionsCount = await syncQuestionsCollection(latest);
+      console.log("تمت مزامنة الأسئلة مع السحابة بنجاح (" + totalChunks + " أجزاء، " + directQuestionsCount + " مستندات مباشرة)");
       if (!silent) alert("✅ تم رفع ومزامنة جميع الأسئلة (" + latest.length + " امتحانات) إلى Firebase بنجاح!");
       return true;
     } catch (err) {
