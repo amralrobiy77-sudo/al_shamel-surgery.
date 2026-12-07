@@ -7387,6 +7387,10 @@ async function activateApp() {
             window.verifyCodeInFirebase(code),
             new Promise((_, reject) => setTimeout(() => reject(new Error('انتهت مهلة الاتصال بـ Firebase بعد 20 ثانية')), 20000))
         ]);
+        if (activationResult === 'already-active') {
+            alert('هذا الجهاز لديه اشتراك نشط بالفعل.');
+            return;
+        }
         if (activationResult === 'used') {
             alert("هذا الرمز مستخدم مسبقاً. إذا كان قد فُعّل لك ولم يفتح التطبيق، فلا تعاود المحاولة؛ يلزم فحص سجله في Firebase.");
             return;
@@ -7415,7 +7419,15 @@ async function activateApp() {
     }
 }
 
-    function logout() { if(confirm("هل أنت متأكد من تسجيل الخروج؟")) { localStorage.clear(); location.reload(); } }
+    async function logout() {
+        if (!confirm("هل أنت متأكد من تسجيل الخروج؟")) return;
+        try {
+            if (window.firebaseReady) await window.firebaseReady;
+            if (typeof window.signOutOwnerToAnonymous === 'function') await window.signOutOwnerToAnonymous();
+        } catch (error) { console.warn('تعذر إنهاء جلسة المالك:', error); }
+        localStorage.clear();
+        location.reload();
+    }
     function setupWatermark(name) {
         const wm = document.getElementById('watermark');
         wm.innerHTML = '';
@@ -7860,11 +7872,22 @@ async function activateApp() {
         else if (type === 'abc') { title.innerText = "كتاب ABC (5th Edition)"; viewer.src = "https://drive.google.com/file/d/1ZajjyB1dLDjly-H_G1NtmS44DFcnSQls/preview"; }
         showScreen('screen-book');
     }
-    function promptAdmin() {
-        // هذا رمز محلي قديم وليس مصادقة آمنة؛ لا تعتمد عليه لحماية المحتوى على الإنترنت.
-        const enteredPin = prompt("أدخل رمز لوحة المالك:");
-        if (enteredPin === "17981990") { renderAdminPanel(); showScreen('screen-admin'); }
-        else if (enteredPin !== null) alert("رمز الدخول غير صحيح.");
+    async function promptAdmin() {
+        try {
+            if (window.firebaseReady) await window.firebaseReady;
+            const email = prompt('البريد الإلكتروني لحساب المالك:', 'amralrobiy77@gmail.com');
+            if (email === null) return;
+            const password = prompt('أدخل كلمة مرور حساب المالك في Firebase:');
+            if (password === null) return;
+            if (typeof window.signInOwnerWithFirebase !== 'function') throw new Error('خدمة تسجيل دخول المالك غير جاهزة.');
+            await window.signInOwnerWithFirebase(email, password);
+            renderAdminPanel();
+            showScreen('screen-admin');
+            alert('تم تسجيل دخول المالك بنجاح. يمكنك الآن تعديل الأسئلة ونشرها إلى Firestore.');
+        } catch (error) {
+            console.error('Owner sign-in failed:', error);
+            alert('تعذر دخول لوحة المالك: ' + (error.message || error));
+        }
     }
     function adminCurrentExam() {
         const id = document.getElementById('admin-exam-select')?.value;
@@ -8022,8 +8045,14 @@ async function activateApp() {
           </script>
  <script type="module">
   import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
-  import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js";
-  import { getFirestore, doc, getDoc, runTransaction, setDoc, writeBatch, onSnapshot } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
+  import {
+    getAuth, signInAnonymously, signInWithEmailAndPassword, signOut,
+    onAuthStateChanged
+  } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js";
+  import {
+    getFirestore, doc, getDoc, runTransaction, setDoc,
+    writeBatch, onSnapshot, Timestamp
+  } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
 
   const firebaseConfig = {
     apiKey: "AIzaSyB5PdtkHzA0Y4DdaPhuAoJH0YX2QS3iBt4",
@@ -8036,68 +8065,124 @@ async function activateApp() {
 
   window.firebaseReady = (async () => {
     const app = initializeApp(firebaseConfig);
-    // Firestore Rules الشائعة تمنع الكتابة للزائر غير المصادق؛
-    // تسجيل الدخول المجهول يمنح التطبيق هوية Firebase آمنة دون طلب حساب من المستخدم.
     const auth = getAuth(app);
-    await signInAnonymously(auth);
     const db = getFirestore(app);
-    const examsDocRef = doc(db, "app_data", "exams");
+    const examsDocRef = doc(db, 'app_data', 'exams');
+    const OWNER_EMAIL = 'amralrobiy77@gmail.com';
+    let cloudListenerUnsubscribe = null;
+    let isUploadingToCloud = false;
 
-    // 1. التحقق من أكواد التفعيل
+    function isOwnerUser() {
+      const user = auth.currentUser;
+      return !!(user && user.email === OWNER_EMAIL &&
+        user.providerData.some(p => p.providerId === 'password'));
+    }
+
+    // انتظر استعادة جلسة Firebase أولاً؛ لا تستبدل جلسة المالك بجلسة مجهولة.
+    const restoredUser = await new Promise(resolve => {
+      const unsubscribe = onAuthStateChanged(auth, user => {
+        unsubscribe();
+        resolve(user || null);
+      }, error => { unsubscribe(); resolve(null); });
+    });
+    if (!restoredUser) await signInAnonymously(auth);
+
+    window.signInOwnerWithFirebase = async function(email, password) {
+      const cleanEmail = String(email || '').trim().toLowerCase();
+      if (cleanEmail !== OWNER_EMAIL) throw new Error('هذا البريد غير معتمد لحساب المالك.');
+      const credential = await signInWithEmailAndPassword(auth, cleanEmail, password);
+      if (!credential.user || credential.user.email !== OWNER_EMAIL ||
+          !credential.user.providerData.some(p => p.providerId === 'password')) {
+        throw new Error('تعذر التحقق من حساب المالك.');
+      }
+      startCloudExamListener();
+      return true;
+    };
+
+    window.isFirebaseOwner = isOwnerUser;
+    window.signOutOwnerToAnonymous = async function() {
+      if (isOwnerUser()) await signOut(auth);
+      if (!auth.currentUser) await signInAnonymously(auth);
+      cloudListenerUnsubscribe = null;
+    };
+
+    // التفعيل يستهلك الرمز وينشئ الاشتراك في معاملة ذرية واحدة.
     window.verifyCodeInFirebase = async function(code) {
-      const codeRef = doc(db, "activation_codes", String(code).trim());
+      const user = auth.currentUser;
+      if (!user) throw new Error('لم تكتمل هوية Firebase. أعد المحاولة.');
+      if (user.isAnonymous !== true) throw new Error('سجّل خروج المالك قبل تفعيل حساب طالب على هذا الجهاز.');
+      const cleanCode = String(code || '').trim();
+      if (!cleanCode) return 'not-found';
+      const codeRef = doc(db, 'activation_codes', cleanCode);
+      const subscriptionRef = doc(db, 'subscriptions', user.uid);
       try {
-        return await runTransaction(db, async (transaction) => {
-          const snapshot = await transaction.get(codeRef);
-          if (!snapshot.exists()) return 'not-found';
-          const data = snapshot.data();
-          if (data.is_used !== false) return 'used';
-          transaction.update(codeRef, { is_used: true });
+        const result = await runTransaction(db, async transaction => {
+          const codeSnap = await transaction.get(codeRef);
+          const subscriptionSnap = await transaction.get(subscriptionRef);
+          if (!codeSnap.exists()) return 'not-found';
+          if (subscriptionSnap.exists()) {
+            const previousSubscription = subscriptionSnap.data();
+            const previousExpiry = previousSubscription.expires_at;
+            if (previousSubscription.status === 'active' && previousExpiry &&
+                typeof previousExpiry.toDate === 'function' && previousExpiry.toDate() > new Date()) {
+              return 'already-active';
+            }
+          }
+          const codeData = codeSnap.data();
+          if (codeData.is_used !== false) return 'used';
+          const startedAt = new Date();
+          const expiresAt = new Date(startedAt);
+          expiresAt.setMonth(expiresAt.getMonth() + 6);
+          transaction.update(codeRef, {
+            is_used: true,
+            used_by: user.uid,
+            used_at: Timestamp.fromDate(startedAt)
+          });
+          transaction.set(subscriptionRef, {
+            status: 'active',
+            activation_code: cleanCode,
+            started_at: Timestamp.fromDate(startedAt),
+            expires_at: Timestamp.fromDate(expiresAt)
+          });
           return 'ok';
         });
+        if (result === 'ok' || result === 'already-active') startCloudExamListener();
+        return result;
       } catch (error) {
         console.error('Firebase activation transaction failed:', error);
         throw error;
       }
     };
 
-          // دالة تنسيق المصادر ومنع ظهور [object Object]
-        function normalizeExamsSources(examsList) {
-          if (!Array.isArray(examsList)) return examsList;
-          examsList.forEach(ex => {
-            if (ex && Array.isArray(ex.questions)) {
-              ex.questions.forEach(q => {
-                if (q && q.source && typeof q.source === 'object') {
-                  const parts = [q.source.bookName, q.source.pageNumber, q.source.title, q.source.reference, q.source.page].filter(Boolean);
-                  q.source = parts.length ? parts.join(' — ') : Object.values(q.source).filter(v => typeof v === 'string').join(' — ');
-                }
-              });
-            }
-          });
-          return examsList;
-        }
-
-        // قراءة أحدث نسخة امتحانات حقيقية من الذاكرة المحلية
-        function getLatestLocalExams() {
-          // v1 هو المصدر المحلي الأساسي؛ لا نعتمد على ترتيب Object.keys
-          // لأن ترتيب المفاتيح قد يعيد نسخة سحابية قديمة بالخطأ.
-          const keys = ['alshamel_exam_database_v1', 'alshamel_exams_db'];
-          for (const key of keys) {
-            try {
-              const raw = localStorage.getItem(key);
-              if (!raw) continue;
-              const parsed = JSON.parse(raw);
-              if (Array.isArray(parsed) && parsed.length > 0) return normalizeExamsSources(parsed);
-            } catch (e) {
-              console.warn('تعذر قراءة النسخة المحلية من', key, e);
-            }
+    function normalizeExamsSources(examsList) {
+      if (!Array.isArray(examsList)) return examsList;
+      examsList.forEach(ex => {
+        if (ex && Array.isArray(ex.questions)) ex.questions.forEach(q => {
+          if (q && q.source && typeof q.source === 'object') {
+            const parts = [q.source.bookName, q.source.pageNumber, q.source.title,
+              q.source.reference, q.source.page].filter(Boolean);
+            q.source = parts.length ? parts.join(' — ') :
+              Object.values(q.source).filter(v => typeof v === 'string').join(' — ');
           }
-          if (typeof EXAMS_DB !== 'undefined' && Array.isArray(EXAMS_DB) && EXAMS_DB.length > 0) return normalizeExamsSources(EXAMS_DB);
-          if (Array.isArray(window.EXAMS_DB) && window.EXAMS_DB.length > 0) return normalizeExamsSources(window.EXAMS_DB);
-          return null;
-        }
+        });
+      });
+      return examsList;
+    }
 
-    // رفع كل سؤال كمستند مستقل ليسهل فتحه والبحث فيه من لوحة Firebase.
+    function getLatestLocalExams() {
+      const keys = ['alshamel_exam_database_v1', 'alshamel_exams_db'];
+      for (const key of keys) {
+        try {
+          const raw = localStorage.getItem(key);
+          if (!raw) continue;
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed) && parsed.length) return normalizeExamsSources(parsed);
+        } catch (e) { console.warn('تعذر قراءة النسخة المحلية من', key, e); }
+      }
+      if (Array.isArray(window.EXAMS_DB) && window.EXAMS_DB.length) return normalizeExamsSources(window.EXAMS_DB);
+      return null;
+    }
+
     async function syncQuestionsCollection(examsList) {
       let batch = writeBatch(db), operations = 0, total = 0;
       const commit = async () => {
@@ -8109,12 +8194,12 @@ async function activateApp() {
       for (const exam of examsList) {
         if (!exam || !Array.isArray(exam.questions)) continue;
         for (let index = 0; index < exam.questions.length; index++) {
-          const q = normalizeQuestion(exam.questions[index]);
-          if (!q.q) continue;
+          const q = typeof normalizeQuestion === 'function'
+            ? normalizeQuestion(exam.questions[index]) : exam.questions[index];
+          if (!q || !q.q) continue;
           const questionId = String(q.id ?? index + 1);
           const safeId = encodeURIComponent(String(exam.id || 'exam') + '__' + questionId);
-          const questionRef = doc(db, 'questions', safeId);
-          batch.set(questionRef, {
+          batch.set(doc(db, 'questions', safeId), {
             examId: String(exam.id || ''),
             examTitle: String(exam.title || ''),
             questionId,
@@ -8135,95 +8220,111 @@ async function activateApp() {
       return total;
     }
 
-    // 2. دالة رفع التعديلات إلى السحابة تلقائياً (مقسمة لأجزاء لتجاوز حد 1MB)
-  let isUploadingToCloud = false;
-  window.syncExamsToCloud = async function(options = {}) {
-    const silent = options && options.silent === true;
-    const latest = getLatestLocalExams();
-    if (!latest || !Array.isArray(latest) || latest.length === 0) return false;
-    isUploadingToCloud = true;
-    try {
-      const jsonStr = JSON.stringify(latest);
-      origSetItem('alshamel_exams_db', jsonStr);
-      const CHUNK_SIZE = 700000; // 700 KB لكل جزء لضمان القبول
-      const totalChunks = Math.ceil(jsonStr.length / CHUNK_SIZE);
-      for (let i = 0; i < totalChunks; i++) {
-        const part = jsonStr.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
-        await setDoc(doc(db, "app_data", "exams_chunk_" + i), {
-          data: part,
-          index: i,
+    window.syncExamsToCloud = async function(options = {}) {
+      const silent = options && options.silent === true;
+      if (!isOwnerUser()) {
+        if (!silent) alert('يجب دخول المالك بحسابه المعتمد قبل نشر التعديلات إلى السحابة.');
+        return false;
+      }
+      const latest = getLatestLocalExams();
+      if (!latest || !latest.length) return false;
+      isUploadingToCloud = true;
+      try {
+        const jsonStr = JSON.stringify(latest);
+        origSetItem('alshamel_exams_db', jsonStr);
+        // حجم محافظ بالرموز لتجنب تجاوز 1 MiB مع النصوص العربية UTF-8.
+        const CHUNK_SIZE = 250000;
+        const totalChunks = Math.ceil(jsonStr.length / CHUNK_SIZE);
+        for (let i = 0; i < totalChunks; i++) {
+          const part = jsonStr.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
+          await setDoc(doc(db, 'app_data', 'exams_chunk_' + i), {
+            data: part, index: i, updatedAt: Date.now()
+          });
+        }
+        await setDoc(examsDocRef, {
+          isChunked: true,
+          totalChunks,
+          questionsCollection: 'questions',
           updatedAt: Date.now()
         });
+        const directQuestionsCount = await syncQuestionsCollection(latest);
+        console.log('تمت مزامنة الأسئلة مع السحابة (' + totalChunks + ' أجزاء، ' + directQuestionsCount + ' سؤالاً).');
+        if (!silent) alert('تم رفع ومزامنة الأسئلة إلى Firebase بنجاح.');
+        return true;
+      } catch (err) {
+        console.error('فشل رفع الأسئلة للسحابة:', err);
+        if (!silent) alert('تعذر رفع الأسئلة إلى Firebase: ' + (err.message || err));
+        return false;
+      } finally { isUploadingToCloud = false; }
+    };
+
+    const origSetItem = localStorage.setItem.bind(localStorage);
+    localStorage.setItem = function(key, val) {
+      origSetItem(key, val);
+      if (key && key.startsWith('alshamel_exam') && !isUploadingToCloud &&
+          !window.__suppressExamAutoSync && isOwnerUser() && window.syncExamsToCloud) {
+        window.syncExamsToCloud({ silent: true });
       }
-      await setDoc(examsDocRef, {
-        isChunked: true,
-        totalChunks: totalChunks,
-        questionsCollection: 'questions',
-        updatedAt: Date.now()
-      });
-      const directQuestionsCount = await syncQuestionsCollection(latest);
-      console.log("تمت مزامنة الأسئلة مع السحابة بنجاح (" + totalChunks + " أجزاء، " + directQuestionsCount + " مستندات مباشرة)");
-      if (!silent) alert("✅ تم رفع ومزامنة جميع الأسئلة (" + latest.length + " امتحانات) إلى Firebase بنجاح!");
-      return true;
-    } catch (err) {
-      console.error("فشل رفع الأسئلة للسحابة:", err);
-      if (!silent) alert("⚠️ تعذر رفع الأسئلة إلى Firebase: " + err.message);
-      return false;
-    } finally {
-      isUploadingToCloud = false;
-    }
-  };
+    };
 
-  // ربط كل عملية حفظ محلية (إضافة، تعديل، حذف، استيراد) بالرفع التلقائي للسحابة
-  const origSetItem = localStorage.setItem.bind(localStorage);
-  localStorage.setItem = function(key, val) {
-    origSetItem(key, val);
-    if (key && key.startsWith('alshamel_exam') && !isUploadingToCloud && !window.__suppressExamAutoSync) {
-      window.syncExamsToCloud();
-    }
-  };
-
-  // 3. استقبال التحديثات الفورية عند جميع الزملاء تلقائياً
-  onSnapshot(examsDocRef, async (snap) => {
-    if (isUploadingToCloud) return;
-    if (!snap.exists()) return;
-    try {
-      const meta = snap.data();
-      let fullJson = null;
-      if (meta.isChunked && meta.totalChunks > 0) {
-        let combined = "";
-        for (let i = 0; i < meta.totalChunks; i++) {
-          const partSnap = await getDoc(doc(db, "app_data", "exams_chunk_" + i));
-          if (!partSnap.exists() || typeof partSnap.data().data !== 'string') {
-            throw new Error('جزء مفقود من بيانات الأسئلة السحابية: ' + i);
+    function startCloudExamListener() {
+      if (cloudListenerUnsubscribe) return;
+      if (!isOwnerUser()) {
+        const user = auth.currentUser;
+        if (!user) return;
+        getDoc(doc(db, 'subscriptions', user.uid)).then(subscriptionSnap => {
+          const data = subscriptionSnap.exists() ? subscriptionSnap.data() : null;
+          if (data && data.status === 'active' && data.expires_at &&
+              typeof data.expires_at.toDate === 'function' && data.expires_at.toDate() > new Date()) {
+            attachCloudExamListener();
           }
-          combined += partSnap.data().data;
-        }
-        fullJson = combined;
-      } else if (meta.examsJson) {
-        fullJson = meta.examsJson;
+        }).catch(error => console.warn('تعذر التحقق من اشتراك الطالب:', error));
+        return;
       }
-
-      if (fullJson) {
-        const cloudExams = normalizeExamsSources(JSON.parse(fullJson));
-        if (Array.isArray(cloudExams) && cloudExams.length > 0) {
-          window.EXAMS_DB = cloudExams;
-          if (typeof EXAMS_DB !== 'undefined') EXAMS_DB = cloudExams;
-          const cloudJson = JSON.stringify(cloudExams);
-          // تحديث المفتاحين يمنع رجوع التطبيق إلى نسخة محلية قديمة بعد إعادة الفتح.
-          origSetItem('alshamel_exam_database_v1', cloudJson);
-          origSetItem('alshamel_exams_db', cloudJson);
-          if (typeof window.renderAdminPanel === "function") window.renderAdminPanel();
-          if (typeof window.renderHomeExams === "function") window.renderHomeExams();
-        }
-      }
-    } catch (e) {
-      console.error("خطأ في قراءة بيانات السحابة:", e);
+      attachCloudExamListener();
     }
-  });
 
+    function attachCloudExamListener() {
+      if (cloudListenerUnsubscribe) return;
+      cloudListenerUnsubscribe = onSnapshot(examsDocRef, async snap => {
+        if (isUploadingToCloud || !snap.exists()) return;
+        try {
+          const meta = snap.data();
+          // لا تستبدل بنك المالك المحلي بنسخة JSON قديمة غير مقسمة؛
+          // يرفع المالك نسخته الحالية بزر النشر بعد تسجيل الدخول.
+          if (isOwnerUser() && !meta.isChunked && meta.examsJson) {
+            console.warn('تم تجاهل نسخة examsJson القديمة للمالك حفاظاً على بنك الأسئلة المحلي.');
+            return;
+          }
+          let fullJson = null;
+          if (meta.isChunked && meta.totalChunks > 0) {
+            let combined = '';
+            for (let i = 0; i < meta.totalChunks; i++) {
+              const partSnap = await getDoc(doc(db, 'app_data', 'exams_chunk_' + i));
+              if (!partSnap.exists() || typeof partSnap.data().data !== 'string')
+                throw new Error('جزء مفقود من بيانات الأسئلة السحابية: ' + i);
+              combined += partSnap.data().data;
+            }
+            fullJson = combined;
+          } else if (meta.examsJson) fullJson = meta.examsJson;
+          if (fullJson) {
+            const cloudExams = normalizeExamsSources(JSON.parse(fullJson));
+            if (Array.isArray(cloudExams) && cloudExams.length) {
+              window.EXAMS_DB = cloudExams;
+              if (typeof EXAMS_DB !== 'undefined') EXAMS_DB = cloudExams;
+              const cloudJson = JSON.stringify(cloudExams);
+              origSetItem('alshamel_exam_database_v1', cloudJson);
+              origSetItem('alshamel_exams_db', cloudJson);
+              if (typeof window.renderAdminPanel === 'function') window.renderAdminPanel();
+              if (typeof window.renderHomeExams === 'function') window.renderHomeExams();
+            }
+          }
+        } catch (e) { console.error('خطأ في قراءة بيانات السحابة:', e); }
+      }, error => console.error('تعذر استقبال تحديثات Firestore:', error));
+    }
 
-
+    // عند إعادة فتح التطبيق، تحقق من الاشتراك الحالي أو جلسة المالك.
+    startCloudExamListener();
     return true;
   })();
 
