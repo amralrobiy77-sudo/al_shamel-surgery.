@@ -31,9 +31,12 @@
         .phone-frame { width: 100%; max-width: 450px; height: 100vh; max-height: 900px; background: #fff; position: relative; overflow: hidden; display: flex; flex-direction: column; }
         @media (min-width: 500px) { .phone-frame { border-radius: 40px; border: 8px solid #222; box-shadow: 0 20px 50px rgba(0,0,0,0.2); } }
         
-        .top-header { display: flex; justify-content: space-between; align-items: center; padding: 15px 20px; background: transparent; z-index: 10; flex-shrink: 0; }
+        /* الترويسة العلوية مخفية حتى لا يفتح زر رجوع صفحة الأسئلة أو صفحة المالك بالخطأ. */
+        .top-header { display: none !important; }
         .top-header .back-btn { color: #333; font-size: 16px; text-decoration: none; font-weight: 700; display: flex; align-items: center; gap: 5px; cursor: pointer; }
         .top-header h1 { font-size: 20px; font-weight: 800; color: #111; }
+        /* لا تفتح صفحة الحساب من الترويسة؛ الدخول إليها يتم من تبويب حسابي فقط. */
+        .top-header .settings-icon { display: none !important; }
         
         .content { flex: 1; padding: 20px 20px 10px 20px; display: flex; flex-direction: column; overflow-y: auto; position: relative; }
         .screen { display: none; flex-direction: column; flex: 1; animation: fadeIn 0.3s ease; }
@@ -135,7 +138,7 @@
 <div class="phone-frame">
     <div class="top-header">
         <a class="back-btn" onclick="goBack()"><i class="fas fa-chevron-left"></i> رجوع</a>
-        <h1 style="font-size: 16px;">المرجع الشامل</h1>
+        <h1 style="font-size: 16px;">المرجع الشامل <span style="font-size:10px;color:#176b45;font-weight:700;">Firebase مباشر</span></h1>
         <i class="fas fa-cog settings-icon" onclick="switchTab('screen-profile', 'nav-profile')"></i>
     </div>
 
@@ -372,10 +375,10 @@
             <button class="btn" style="background: var(--danger); margin-top: 15px;" onclick="logout()">تسجيل الخروج</button>
         </div>
 
-        <!-- لوحة إدارة المحتوى المحلية: تتطلب ربط Firebase الآمن قبل النشر التجاري -->
+        <!-- لوحة إدارة المحتوى المرتبطة بـ Firebase -->
         <div id="screen-admin" class="screen">
-            <h2 style="color:var(--primary);text-align:center;">لوحة إدارة المحتوى</h2>
-            <p style="font-size:12px;color:#8a5a00;background:#fff4d6;padding:10px;border-radius:8px;line-height:1.7;">تنبيه: هذه النسخة تحفظ التعديلات على هذا الجهاز فقط. المزامنة لجميع المشتركين تتطلب إعداد Firebase Auth وقواعد Firestore الآمنة ونشرها.</p>
+            <h2 style="color:var(--primary);text-align:center;">لوحة إدارة المحتوى <small style="display:block;color:#176b45;font-size:12px;margin-top:4px;">إصدار Firebase مباشر — 2026-12-07</small></h2>
+            <p style="font-size:12px;color:#176b45;background:#e8f6ee;padding:10px;border-radius:8px;line-height:1.7;">هذه اللوحة تحفظ التعديلات محلياً وتزامنها مع Firebase عند الضغط على زر النشر. تظهر الأسئلة المنشورة في مجموعة <b>questions</b> كمستندات مستقلة.</p>
             <div class="card">
               <h3>إدارة الامتحانات</h3>
               <label>اختر الامتحان</label><select id="admin-exam-select" class="form-control" onchange="adminSelectExam()" style="width:100%;padding:10px;margin:8px 0;"></select>
@@ -383,7 +386,7 @@
               <button class="btn" onclick="adminAddQuestion()">+ إضافة سؤال لهذا الامتحان</button>
               <button class="btn" style="background:#198754" onclick="adminEditExam()">تعديل بيانات الامتحان</button>
               <button class="btn" style="background:#b02a37" onclick="adminDeleteExam()">حذف الامتحان المحدد</button>
-              <button class="btn" style="background:#0284c7" onclick="if(window.syncExamsToCloud){ window.syncExamsToCloud().then(()=>alert('✅ تم نشر الأسئلة للجميع في السحابة بنجاح!')).catch(e=>alert('❌ خطأ في النشر: '+e.message)); } else { alert('جاري الاتصال بـ Firebase...'); }">☁️ نشر الأسئلة للجميع</button>
+              <button class="btn" style="background:#0284c7" onclick="(async function(btn){btn.disabled=true;btn.textContent='جاري النشر إلى Firebase...';try{if(window.firebaseReady)await window.firebaseReady;if(typeof window.syncExamsToCloud!=='function')throw new Error('لم تكتمل تهيئة Firebase بعد.');const ok=await window.syncExamsToCloud();if(!ok)throw new Error('رفض Firebase عملية النشر؛ تحقق من Authentication وقواعد Firestore.');alert('✅ تم نشر الأسئلة للجميع، وحُفظ كل سؤال في مجموعة questions.');}catch(e){console.error(e);alert('❌ تعذر النشر إلى Firebase: '+e.message);}finally{btn.disabled=false;btn.textContent='☁️ نشر الأسئلة للجميع';}})(this)">☁️ نشر الأسئلة للجميع</button>
 
             </div>
             <div class="card">
@@ -7371,11 +7374,19 @@ async function activateApp() {
 
     try {
         // انتظر جاهزية وحدة Firebase؛ يمنع فشل الضغط السريع قبل اكتمال تحميل الوحدة.
-        if (window.firebaseReady) await window.firebaseReady;
+        if (window.firebaseReady) {
+            await Promise.race([
+                window.firebaseReady,
+                new Promise((_, reject) => setTimeout(() => reject(new Error('انتهت مهلة تهيئة Firebase بعد 20 ثانية')), 20000))
+            ]);
+        }
         if (typeof window.verifyCodeInFirebase !== 'function') {
             throw new Error('Firebase activation function is not ready');
         }
-        const activationResult = await window.verifyCodeInFirebase(code);
+        const activationResult = await Promise.race([
+            window.verifyCodeInFirebase(code),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('انتهت مهلة الاتصال بـ Firebase بعد 20 ثانية')), 20000))
+        ]);
         if (activationResult === 'used') {
             alert("هذا الرمز مستخدم مسبقاً. إذا كان قد فُعّل لك ولم يفتح التطبيق، فلا تعاود المحاولة؛ يلزم فحص سجله في Firebase.");
             return;
@@ -7450,6 +7461,13 @@ async function activateApp() {
     function goBack() {
         const activeScreen = getActiveScreenId();
         if (!activeScreen || activeScreen === 'screen-activate') return;
+        // الخروج من الحساب لا يعيد شاشة امتحان محفوظة في السجل؛ يعود دائماً للرئيسية.
+        if (activeScreen === 'screen-profile') {
+            screenHistory.length = 0;
+            showScreen('screen-home', {push:false});
+            syncNavigationForScreen('screen-home');
+            return;
+        }
         if (activeScreen === 'screen-exam') {
             if (!confirm("هل تريد الخروج؟ سيتم حفظ تقدمك.")) return;
             clearInterval(timerInterval);
