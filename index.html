@@ -7875,19 +7875,73 @@ async function activateApp() {
     async function promptAdmin() {
         try {
             if (window.firebaseReady) await window.firebaseReady;
-            const email = prompt('البريد الإلكتروني لحساب المالك:', 'amralrobiy77@gmail.com');
-            if (email === null) return;
-            const password = prompt('أدخل كلمة مرور حساب المالك في Firebase:');
-            if (password === null) return;
-            if (typeof window.signInOwnerWithFirebase !== 'function') throw new Error('خدمة تسجيل دخول المالك غير جاهزة.');
-            await window.signInOwnerWithFirebase(email, password);
-            renderAdminPanel();
-            showScreen('screen-admin');
-            alert('تم تسجيل دخول المالك بنجاح. يمكنك الآن تعديل الأسئلة ونشرها إلى Firestore.');
+            if (typeof window.signInOwnerWithFirebase !== 'function') {
+                throw new Error('لم تكتمل تهيئة Firebase Auth. تحقق من اتصال الإنترنت وإعدادات Firebase.');
+            }
         } catch (error) {
-            console.error('Owner sign-in failed:', error);
-            alert('تعذر دخول لوحة المالك: ' + (error.message || error));
+            console.error('Firebase initialization before owner login failed:', error);
+            alert('تعذر تجهيز تسجيل دخول المالك: ' + (error.message || error));
+            return;
         }
+
+        // نافذة دخول داخل التطبيق؛ لا تعتمد على window.prompt الذي قد تمنعه بعض متصفحات الهاتف.
+        const overlay = document.createElement('div');
+        overlay.id = 'owner-login-overlay';
+        overlay.style.cssText = 'position:fixed;inset:0;z-index:100000;background:rgba(0,0,0,.72);display:flex;align-items:center;justify-content:center;padding:18px;';
+        overlay.innerHTML = `
+          <div dir="rtl" style="width:100%;max-width:420px;background:#fff;color:#222;border-radius:16px;padding:22px;box-shadow:0 12px 40px rgba(0,0,0,.3);">
+            <h3 style="margin:0 0 8px;color:#176b45;text-align:center;">دخول لوحة المالك</h3>
+            <p style="font-size:13px;color:#555;line-height:1.7;margin:0 0 14px;text-align:center;">أدخل بيانات حساب المالك المسجل في Firebase Authentication.</p>
+            <label for="owner-login-email" style="display:block;margin:8px 0 5px;">البريد الإلكتروني</label>
+            <input id="owner-login-email" type="email" autocomplete="username" value="amralrobiy77@gmail.com" style="box-sizing:border-box;width:100%;padding:12px;border:1px solid #ccc;border-radius:8px;font-size:16px;direction:ltr;text-align:left;">
+            <label for="owner-login-password" style="display:block;margin:12px 0 5px;">كلمة المرور</label>
+            <input id="owner-login-password" type="password" autocomplete="current-password" placeholder="كلمة مرور Firebase" style="box-sizing:border-box;width:100%;padding:12px;border:1px solid #ccc;border-radius:8px;font-size:16px;">
+            <div id="owner-login-error" role="alert" style="display:none;color:#b02a37;font-size:12px;line-height:1.6;margin-top:10px;"></div>
+            <button id="owner-login-submit" type="button" class="btn" style="width:100%;margin-top:16px;background:#176b45;">تسجيل الدخول</button>
+            <button id="owner-login-cancel" type="button" class="btn" style="width:100%;margin-top:8px;background:#666;">إلغاء</button>
+          </div>`;
+        document.body.appendChild(overlay);
+        const emailInput = overlay.querySelector('#owner-login-email');
+        const passwordInput = overlay.querySelector('#owner-login-password');
+        const submitButton = overlay.querySelector('#owner-login-submit');
+        const errorBox = overlay.querySelector('#owner-login-error');
+        const close = () => overlay.remove();
+        overlay.querySelector('#owner-login-cancel').addEventListener('click', close);
+        overlay.addEventListener('click', event => { if (event.target === overlay) close(); });
+        const submit = async () => {
+            const email = emailInput.value.trim();
+            const password = passwordInput.value;
+            errorBox.style.display = 'none';
+            if (!email || !password) {
+                errorBox.textContent = 'أدخل البريد الإلكتروني وكلمة المرور.';
+                errorBox.style.display = 'block';
+                return;
+            }
+            submitButton.disabled = true;
+            submitButton.textContent = 'جارٍ التحقق من الحساب...';
+            try {
+                await window.signInOwnerWithFirebase(email, password);
+                close();
+                renderAdminPanel();
+                showScreen('screen-admin');
+                alert('تم تسجيل دخول المالك بنجاح. يمكنك الآن تعديل الأسئلة ونشرها إلى Firestore.');
+            } catch (error) {
+                console.error('Owner sign-in failed:', error);
+                const code = error && error.code ? error.code : '';
+                let message = error && error.message ? error.message : 'تعذر تسجيل الدخول.';
+                if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') message = 'البريد أو كلمة المرور غير صحيحة، أو أن حساب المالك غير مسجل في Firebase Authentication.';
+                else if (code === 'auth/operation-not-allowed') message = 'طريقة Email/Password غير مفعّلة في Firebase Authentication.';
+                else if (code === 'auth/network-request-failed') message = 'تعذر الاتصال بالإنترنت أو بخدمة Firebase. حاول بعد التأكد من الاتصال.';
+                errorBox.textContent = message + (code ? ' (' + code + ')' : '');
+                errorBox.style.display = 'block';
+                submitButton.disabled = false;
+                submitButton.textContent = 'تسجيل الدخول';
+            }
+        };
+        submitButton.addEventListener('click', submit);
+        passwordInput.addEventListener('keydown', event => { if (event.key === 'Enter') submit(); });
+        emailInput.addEventListener('keydown', event => { if (event.key === 'Enter') passwordInput.focus(); });
+        passwordInput.focus();
     }
     function adminCurrentExam() {
         const id = document.getElementById('admin-exam-select')?.value;
@@ -8085,7 +8139,9 @@ async function activateApp() {
         resolve(user || null);
       }, error => { unsubscribe(); resolve(null); });
     });
-    if (!restoredUser) await signInAnonymously(auth);
+    // لا نفرض تسجيل الدخول المجهول عند تشغيل التطبيق؛ فقد يكون Anonymous غير مفعّل
+    // في Firebase Auth، وهذا كان يمنع إنشاء دالة دخول المالك من الأساس.
+    // يتم إنشاء جلسة الطالب المجهولة عند بدء التفعيل فقط.
 
     window.signInOwnerWithFirebase = async function(email, password) {
       const cleanEmail = String(email || '').trim().toLowerCase();
@@ -8102,14 +8158,15 @@ async function activateApp() {
     window.isFirebaseOwner = isOwnerUser;
     window.signOutOwnerToAnonymous = async function() {
       if (isOwnerUser()) await signOut(auth);
-      if (!auth.currentUser) await signInAnonymously(auth);
-      cloudListenerUnsubscribe = null;
+      if (cloudListenerUnsubscribe) { cloudListenerUnsubscribe(); cloudListenerUnsubscribe = null; }
+      // لا ننشئ جلسة مجهولة هنا؛ ينشئها مسار تفعيل الطالب عند الحاجة.
     };
 
     // التفعيل يستهلك الرمز وينشئ الاشتراك في معاملة ذرية واحدة.
     window.verifyCodeInFirebase = async function(code) {
+      if (!auth.currentUser) await signInAnonymously(auth);
       const user = auth.currentUser;
-      if (!user) throw new Error('لم تكتمل هوية Firebase. أعد المحاولة.');
+      if (!user) throw new Error('تعذر إنشاء جلسة الطالب المجهولة في Firebase Auth.');
       if (user.isAnonymous !== true) throw new Error('سجّل خروج المالك قبل تفعيل حساب طالب على هذا الجهاز.');
       const cleanCode = String(code || '').trim();
       if (!cleanCode) return 'not-found';
