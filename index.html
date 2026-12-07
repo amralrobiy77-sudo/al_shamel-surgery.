@@ -8993,6 +8993,36 @@ if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
       setTimeout(pullLatestChunksViaRest, 1000);
       setInterval(pullLatestChunksViaRest, 7000);
     })();
+    // === تفعيل زر لوحة المالك (خاص) وضمان فتحها بسلاسة ===
+    (function fixOwnerAdminButton() {
+      function bindOwnerBtns() {
+        document.querySelectorAll('button, a, div').forEach(el => {
+          if (el.children.length === 0 && /لوحة المالك/.test(el.textContent || '')) {
+            el.style.display = '';
+            el.style.pointerEvents = 'auto';
+            el.onclick = function(e) {
+              e.preventDefault();
+              e.stopPropagation();
+              localStorage.setItem('isActivated', 'true');
+              if (typeof window.promptAdmin === 'function') {
+                window.promptAdmin();
+              } else if (typeof window.showScreen === 'function') {
+                window.showScreen('screen-admin');
+              }
+              const adm = document.getElementById('screen-admin');
+              if (adm) {
+                document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
+                adm.classList.add('active');
+                adm.style.display = 'block';
+              }
+              if (typeof window.renderAdminPanel === 'function') window.renderAdminPanel();
+            };
+          }
+        });
+      }
+      bindOwnerBtns();
+      setInterval(bindOwnerBtns, 1000);
+    })();
 
 </script>
 </body>
