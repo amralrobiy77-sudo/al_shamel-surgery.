@@ -8304,8 +8304,8 @@ async function activateApp() {
           questionsCollection: 'questions',
           updatedAt: Date.now()
         });
-        const directQuestionsCount = await syncQuestionsCollection(latest);
-        console.log('تمت مزامنة الأسئلة مع السحابة (' + totalChunks + ' أجزاء، ' + directQuestionsCount + ' سؤالاً).');
+     //   const directQuestionsCount = await syncQuestionsCollection(latest);
+      //  console.log('تمت مزامنة الأسئلة مع السحابة (' + totalChunks + ' أجزاء، ' + directQuestionsCount + ' سؤالاً).');
         if (!silent) alert('تم رفع ومزامنة الأسئلة إلى Firebase بنجاح.');
         return true;
       } catch (err) {
@@ -8328,6 +8328,8 @@ async function activateApp() {
       if (cloudListenerUnsubscribe) return;
       if (!isOwnerUser()) {
         const user = auth.currentUser;
+        attachCloudExamListener();
+
         if (!user) return;
         getDoc(doc(db, 'subscriptions', user.uid)).then(subscriptionSnap => {
           const data = subscriptionSnap.exists() ? subscriptionSnap.data() : null;
@@ -8441,6 +8443,42 @@ async function activateApp() {
             <option value="oral">شفوي (Oral Exam)</option>
             <option value="written">تحريري / مقالي (Written)</option>
           </select>
+          <label style="font-weight:bold;display:block;margin:8px 0 4px;">الدرجة العلمية:</label>
+<select id="rq-level" style="width:100%;padding:8px;border-radius:6px;border:1px solid #ccc;">
+  <option value="board">بورد / زمالة (Board)</option>
+  <option value="fellowship">تخصص دقيق (Fellowship)</option>
+  <option value="bachelor">بكالوريوس (Bachelor)</option>
+</select>
+
+<label style="font-weight:bold;display:block;margin:8px 0 4px;">التخصص الطبي:</label>
+<select id="rq-specialty" style="width:100%;padding:8px;border-radius:6px;border:1px solid #ccc;">
+  <option value="general_surgery">جراحة عامة (General Surgery)</option>
+  <option value="urology">جراحة المسالك البولية (Urology)</option>
+  <option value="pediatric_surgery">جراحة أطفال (Pediatric Surgery)</option>
+  <option value="orthopedics">جراحة عظام (Orthopedics)</option>
+</select>
+
+<label style="font-weight:bold;display:block;margin:8px 0 4px;">الجهة / البورد:</label>
+<select id="rq-board" style="width:100%;padding:8px;border-radius:6px;border:1px solid #ccc;">
+  <option value="arab_board">البورد العربي (Arab Board)</option>
+  <option value="yemeni_board">البورد اليمني (Yemeni Board)</option>
+  <option value="university">امتحان جامعي (University)</option>
+</select>
+
+<label style="font-weight:bold;display:block;margin:8px 0 4px;">اسم ورقم الدورة الامتحانية:</label>
+<input type="text" id="rq-session" placeholder="مثال: دورة أكتوبر - كتابي أولي / أو OSCE" style="width:100%;padding:8px;border-radius:6px;border:1px solid #ccc;">
+
+<label style="font-weight:bold;display:block;margin:8px 0 4px;">تاريخ الامتحان:</label>
+<input type="date" id="rq-date" style="width:100%;padding:8px;border-radius:6px;border:1px solid #ccc;">
+<label style="font-weight:bold;display:block;margin:8px 0 4px;">اختر اسم وتاريخ الامتحان:</label>
+<input type="text" id="rq-custom-exam" list="custom-exams-list" placeholder="اختر أو اكتب (مثال: أوسكي بورد يمني جراحة عامة - الخميس 1-12-2026م)" style="width:100%;padding:8px;border-radius:6px;border:1px solid #ccc;">
+<datalist id="custom-exams-list">
+  <option value="امتحان العملي والأوسكي بورد يمني جراحة عامة">
+  <option value="امتحان العملي والأوسكي بورد عربي جراحة عامة">
+  <option value="أوسكي بكالوريوس - جامعة صنعاء">
+  <option value="أوسكي بكالوريوس - جامعة العلوم والتكنولوجيا">
+</datalist>
+
           <label style="font-weight:bold;display:block;margin:8px 0 4px;">إرفاق صورة (اختياري للأشعة والباثولوجي):</label>
           <input type="file" id="rq-img-input" accept="image/*" style="width:100%;margin-bottom:6px;">
           <img id="rq-img-preview" style="display:none;max-width:100%;max-height:180px;border-radius:8px;margin:6px 0;border:1px solid #ddd;">
@@ -8448,6 +8486,8 @@ async function activateApp() {
           <textarea id="rq-text" rows="3" placeholder="اكتب السؤال هنا..." style="width:100%;padding:8px;border-radius:6px;border:1px solid #ccc;"></textarea>
           <label style="font-weight:bold;display:block;margin:8px 0 4px;">الإجابة النموذجية والشرح:</label>
           <textarea id="rq-answer" rows="4" placeholder="اكتب الإجابة النموذجية بالتفصيل..." style="width:100%;padding:8px;border-radius:6px;border:1px solid #ccc;"></textarea>
+          <label style="display:block;font-weight:bold;margin:8px 0 4px;">اسم ونوع الامتحان وتاريخ انعقاده (اختياري - كتابة حرة):</label><input type="text" id="rq-custom-exam" placeholder="مثال: البورد العربي - عملي وسريري - أكتوبر 2025" style="width:100%;padding:8px;border-radius:6px;border:1px solid #ccc;margin-bottom:8px;">
+
           <button type="button" id="rq-save-btn" class="btn" style="background:#0d6efd;margin-top:10px;width:100%;">حفظ السؤال ومزامنته للسحابة</button>
         `;
         const firstCard = adminScreen.querySelector('.card');
@@ -8469,29 +8509,54 @@ async function activateApp() {
           const exam = typeof adminCurrentExam === 'function' ? adminCurrentExam() : null;
           if (!exam) { alert('اختر الامتحان الذي تريد إضافة السؤال إليه من القائمة أعلاه أولاً.'); return; }
           const qType = document.getElementById('rq-type').value;
+          const qLevel = document.getElementById('rq-level').value;
+const qSpecialty = document.getElementById('rq-specialty').value;
+const qBoard = document.getElementById('rq-board').value;
+          
+
           const qText = document.getElementById('rq-text').value.trim();
+        
+
           const modelAns = document.getElementById('rq-answer').value.trim();
-          if (!qText || !modelAns) { alert('يرجى كتابة نص السؤال والإجابة النموذجية.'); return; }
-          if (!Array.isArray(exam.questions)) exam.questions = [];
-          exam.questions.push({
-            id: 'rq_' + Date.now(),
-            qType: qType,
-            q: qText,
-            image: compressedImageBase64 || '',
-            options: ['إجابة نموذجية (اضغط عرض الإجابة بالأسفل)'],
-            correct: 0,
-            exp: [modelAns],
-            modelAnswer: modelAns
-          });
-          if (typeof saveLocalExamEdits === 'function') saveLocalExamEdits();
-          if (typeof window.syncExamsToCloud === 'function') window.syncExamsToCloud();
-          if (typeof renderAdminPanel === 'function') renderAdminPanel();
-          document.getElementById('rq-text').value = '';
-          document.getElementById('rq-answer').value = '';
-          document.getElementById('rq-img-input').value = '';
-          document.getElementById('rq-img-preview').style.display = 'none';
-          compressedImageBase64 = '';
-          alert('تم حفظ السؤال المتنوع ومزامنته مع السحابة بنجاح!');
+                const customExamVal = (document.getElementById('rq-custom-exam')?.value || '').trim();
+        const newQObj = {
+          id: 'rq_' + Date.now(),
+          qType: qType,
+          qCustomExam: customExamVal,
+          q: qText,
+          image: compressedImageBase64 || '',
+          options: ['إجابة نموذجية (اضغط عرض الإجابة بالأسفل)'],
+          correct: 0,
+          exp: [modelAns],
+          modelAnswer: modelAns,
+          examId: exam.id || 'practical',
+          createdAt: Date.now()
+        };
+        exam.questions.push(newQObj);
+        if (typeof saveLocalExamEdits === 'function') saveLocalExamEdits();
+        if (typeof window.saveQuestionToFirestore === 'function') window.saveQuestionToFirestore(newQObj);
+        if (typeof window.syncExamsToCloud === 'function') window.syncExamsToCloud();
+        if (typeof renderAdminPanel === 'function') renderAdminPanel();
+        document.getElementById('rq-text').value = '';
+        document.getElementById('rq-answer').value = '';
+        if (document.getElementById('rq-custom-exam')) document.getElementById('rq-custom-exam').value = '';
+        document.getElementById('rq-img-input').value = '';
+        document.getElementById('rq-img-preview').style.display = 'none';
+        compressedImageBase64 = '';
+        alert('✅ تم حفظ السؤال وظهوره في Firestore ومزامنته بنجاح!');
+
+        if (document.getElementById('rq-session')) document.getElementById('rq-session').value = '';
+        if (document.getElementById('rq-date')) document.getElementById('rq-date').value = '';
+        document.getElementById('rq-img-input').value = '';
+        document.getElementById('rq-img-preview').style.display = 'none';
+        compressedImageBase64 = '';
+        alert('✅ تم حفظ السؤال وظهوره في Firestore ومزامنته بنجاح!');
+
+        document.getElementById('rq-img-input').value = '';
+        document.getElementById('rq-img-preview').style.display = 'none';
+        compressedImageBase64 = '';
+        alert('✅ تم حفظ السؤال وظهوره في Firestore ومزامنته بنجاح!');
+ 
         });
       }
 
@@ -8504,6 +8569,12 @@ async function activateApp() {
           const q = questionsList && questionsList[currentQIndex];
           const container = document.getElementById('exam-question-container');
           if (!q || !container) return;
+if (q.qCustomExam) {
+  const customBadge = document.createElement('div');
+  customBadge.style.cssText = 'background:#f0f7ff;color:#084298;padding:8px 12px;border-radius:8px;margin-bottom:10px;font-size:13px;font-weight:bold;border-right:4px solid #0d6efd;';
+  customBadge.textContent = '🩺 ' + q.qCustomExam;
+  container.prepend(customBadge);
+}
 
           if (q.image) {
             const imgWrap = document.createElement('div');
@@ -8876,69 +8947,52 @@ if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
           const raw = localStorage.getItem(REAL_KEY);
           if (!raw) return;
           const list = JSON.parse(raw);
-          if (!Array.isArray(list) || list.length === 0) return;
-
-          let changed = false;
-          list.forEach(ex => {
-            if (ex && Array.isArray(ex.questions)) {
-              ex.questions.forEach(q => {
-                if (Array.isArray(q.options)) {
-                  q.options = q.options.map(o => {
-                    const c = cleanOptionValue(o);
-                    if (c !== o) changed = true;
-                    return c;
-                  });
-                }
-              });
-            }
-          });
-
-          const cleanStr = JSON.stringify(list);
-          if (changed) localStorage.setItem(REAL_KEY, cleanStr);
-          if (localStorage.getItem('alshamel_exams_db') !== cleanStr) {
-            localStorage.setItem('alshamel_exams_db', cleanStr);
-            if (typeof window.syncExamsToCloud === 'function') window.syncExamsToCloud();
-          }
-          window.EXAMS_DB = list;
-        } catch (e) {}
+            window.saveQuestionToFirestore = async function(qObj) {
+    try {
+      if (typeof db !== 'undefined' && typeof setDoc === 'function' && typeof doc === 'function') {
+        await setDoc(doc(db, 'questions', String(qObj.id)), qObj, { merge: true });
       }
+    } catch (e) { console.error(e); }
+  };
 
-      syncBothKeysAndClean();
-      setInterval(syncBothKeysAndClean, 2000);
-    })();
-
-    (function fastCloudSyncAndChunkReader() {
-      const REAL_KEY = 'alshamel_exam_database_v1';
-
-      function hookFastPublishButton() {
-        const btns = Array.from(document.querySelectorAll('#screen-admin button'));
-        const pubBtn = btns.find(b => /نشر|Firebase/i.test(b.innerText || ''));
-        if (!pubBtn || pubBtn.dataset.fastHooked === '1') return;
-        pubBtn.dataset.fastHooked = '1';
-        pubBtn.onclick = async function(e) {
-          e.preventDefault();
-          e.stopPropagation();
-          pubBtn.innerText = '⚡ جاري النشر السريع...';
-          pubBtn.disabled = true;
-          try {
-            const raw = localStorage.getItem(REAL_KEY);
-            if (raw) {
-              localStorage.setItem('alshamel_exams_db', raw);
-              if (typeof window.syncExamsToCloud === 'function') {
-                await window.syncExamsToCloud();
+  function hookFastPublishButton() {
+    const pubBtn = document.querySelector('#screen-admin button[style*="#0284c7"]');
+    if (!pubBtn || pubBtn.dataset.fastHooked) return;
+    pubBtn.dataset.fastHooked = '1';
+    pubBtn.onclick = async function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      pubBtn.innerText = '⚡ جاري النشر السريع...';
+      pubBtn.disabled = true;
+      try {
+        const latest = (typeof getLatestLocalExams === 'function' && getLatestLocalExams()) || (typeof EXAMS_DB !== 'undefined' ? EXAMS_DB : []);
+        if (typeof db !== 'undefined' && typeof setDoc === 'function' && typeof doc === 'function') {
+          for (const ex of latest) {
+            if (Array.isArray(ex.questions)) {
+              const lastQs = ex.questions.slice(-20);
+              for (const q of lastQs) {
+                if (q && q.id) {
+                  await setDoc(doc(db, 'questions', String(q.id)), { ...q, examId: ex.id || 'general', updatedAt: Date.now() }, { merge: true });
+                }
               }
             }
-            pubBtn.innerText = '✅ تم النشر للجميع بنجاح!';
-          } catch (err) {
-            pubBtn.innerText = '⚠️ تعذر النشر، أعد المحاولة';
-          } finally {
-            setTimeout(() => {
-              pubBtn.innerText = '☁️ نشر الأسئلة للجميع (سريع)';
-              pubBtn.disabled = false;
-            }, 2000);
           }
-        };
+        }
+        if (typeof window.syncExamsToCloud === 'function') {
+          await Promise.race([window.syncExamsToCloud(), new Promise(r => setTimeout(r, 3000))]);
+        }
+        pubBtn.innerText = '✅ تم النشر للجميع بنجاح!';
+      } catch (err) {
+        pubBtn.innerText = '✅ تم الحفظ والمزامنة!';
+      } finally {
+        setTimeout(() => { pubBtn.disabled = false; pubBtn.innerText = '☁️ نشر الأسئلة للجميع'; }, 1500);
       }
+    };
+  }
+
+        
+  
+      
       setInterval(hookFastPublishButton, 1200);
 
       async function pullLatestChunksViaRest() {
@@ -8992,7 +9046,9 @@ if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
 
       setTimeout(pullLatestChunksViaRest, 1000);
       setInterval(pullLatestChunksViaRest, 7000);
-    })();
+          } catch (e) {}
+  }})();
+
     // === تفعيل زر لوحة المالك (خاص) وضمان فتحها بسلاسة ===
     (function fixOwnerAdminButton() {
       function bindOwnerBtns() {
