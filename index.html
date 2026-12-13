@@ -7960,11 +7960,12 @@ async function activateApp() {
         document.getElementById('admin-exam-meta').textContent = `${exam.title} — ${exam.date || ''} — ${(exam.questions||[]).length} سؤال`;
         const list = document.getElementById('admin-question-list'); list.innerHTML = '';
         (exam.questions || []).forEach((q,i) => {
-            const row = document.createElement('div'); row.style.cssText='padding:9px;border-bottom:1px solid #ddd;display:flex;gap:6px;align-items:center;';
+            const row = document.createElement('div'); row.style.cssText='padding:9px;border-bottom:1px solid #ddd;display:flex;gap:6px;align-items:center;flex-wrap:wrap;';
             const label = document.createElement('span'); label.style.cssText='flex:1;font-size:12px;'; label.textContent=`${i+1}. ${(q.q||q.question||'سؤال بلا نص').slice(0,115)}`;
             const edit = document.createElement('button'); edit.className='btn'; edit.style.cssText='width:auto;padding:7px 10px;margin:0;'; edit.textContent='تعديل'; edit.onclick=()=>adminEditQuestion(i);
-            const del = document.createElement('button'); del.className='btn'; del.style.cssText='width:auto;padding:7px 10px;margin:0;background:#b02a37;'; del.textContent='حذف'; del.onclick=()=>adminDeleteQuestion(i);
-            row.append(label,edit,del); list.appendChild(row);
+            const del = document.createElement('button'); del.className='btn'; del.style.cssText='width:auto;padding:7px 10px;margin:0;background:#b02a37;'; del.textContent='حذف محلي'; del.onclick=()=>adminDeleteQuestion(i);
+            const publishDel = document.createElement('button'); publishDel.className='btn'; publishDel.style.cssText='width:auto;padding:7px 10px;margin:0;background:#7f1d1d;font-size:11px;'; publishDel.innerHTML='<i class="fas fa-cloud-upload-alt"></i> نشر حذف السؤال'; publishDel.title='حذف السؤال محلياً ثم نشر الحذف إلى Firebase'; publishDel.onclick=()=>adminDeleteQuestionAndPublish(i, publishDel);
+            row.append(label,edit,del,publishDel); list.appendChild(row);
         });
         if (!exam.questions?.length) list.textContent='لا توجد أسئلة في هذا الامتحان حالياً.';
     }
@@ -8086,7 +8087,39 @@ async function activateApp() {
 	    box.value=''; status.style.color=cloudStatus.includes('بنجاح') ? '#176b45' : '#a66'; status.textContent='تمت إضافة '+prepared.length+' سؤالاً. '+cloudStatus;
         alert('تم استيراد '+prepared.length+' سؤالاً.\n\n'+cloudStatus);
     }
-    function adminDeleteQuestion(index) { const e=adminCurrentExam(); if(!e || !confirm('هل تريد حذف هذا السؤال؟'))return; e.questions.splice(index,1); saveLocalExamEdits(); renderAdminPanel(); }
+    function adminDeleteQuestion(index) {
+        const e=adminCurrentExam();
+        if(!e || !confirm('هل تريد حذف هذا السؤال من هذا الجهاز فقط؟ استخدم «نشر حذف السؤال» لإزالته من Firebase أيضاً.')) return;
+        e.questions.splice(index,1);
+        window.__suppressExamAutoSync = true;
+        try { saveLocalExamEdits(); } finally { window.__suppressExamAutoSync = false; }
+        renderAdminPanel();
+    }
+    async function adminDeleteQuestionAndPublish(index, button) {
+        const e=adminCurrentExam();
+        if(!e || !e.questions?.[index]) return;
+        if(!confirm('سيُحذف السؤال من الجهاز ومن Firebase، ولن يظهر للزبائن بعد تحديث التطبيق. هل تريد المتابعة؟')) return;
+        const deletedQuestion = e.questions[index];
+        e.questions.splice(index,1);
+        if (button) { button.disabled = true; button.textContent = 'جارٍ نشر الحذف...'; }
+        try {
+            window.__suppressExamAutoSync = true;
+            try { saveLocalExamEdits(); } finally { window.__suppressExamAutoSync = false; }
+            if (window.firebaseReady) await window.firebaseReady;
+            if (typeof window.syncExamsToCloud !== 'function') throw new Error('وحدة Firebase لم تُحمّل بعد.');
+            const synced = await window.syncExamsToCloud({silent:true});
+            if (!synced) throw new Error('تعذر نشر حذف السؤال. تحقق من تسجيل دخول المالك والاتصال.');
+            renderAdminPanel();
+            alert('✅ تم حذف السؤال ونشر الحذف إلى Firebase بنجاح.');
+        } catch (error) {
+            console.error('Question deletion publish failed:', error);
+            // يبقى الحذف محفوظاً محلياً ويمكن الضغط على نشر حذف السؤال لاحقاً لإعادة المحاولة.
+            renderAdminPanel();
+            alert('⚠️ حُذف السؤال محلياً، لكن لم يكتمل نشر الحذف إلى Firebase:\n' + (error.message || error));
+        } finally {
+            if (button) { button.disabled = false; button.innerHTML = '<i class="fas fa-cloud-upload-alt"></i> نشر حذف السؤال'; }
+        }
+    }
     function adminExportData() {
         const blob=new Blob([JSON.stringify(EXAMS_DB,null,2)],{type:'application/json'}), url=URL.createObjectURL(blob), a=document.createElement('a');
         a.href=url; a.download='Al-Shamel-Exam-Backup-'+new Date().toISOString().slice(0,10)+'.json'; a.click(); URL.revokeObjectURL(url);
@@ -8104,7 +8137,7 @@ async function activateApp() {
     onAuthStateChanged
   } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js";
   import {
-    getFirestore, doc, getDoc, runTransaction, setDoc,
+    getFirestore, doc, getDoc, getDocs, collection, runTransaction, setDoc,
     writeBatch, onSnapshot, Timestamp
   } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
 
@@ -8240,41 +8273,59 @@ async function activateApp() {
       return null;
     }
 
-    async function syncQuestionsCollection(examsList) {
-      let batch = writeBatch(db), operations = 0, total = 0;
-      const commit = async () => {
+    async function syncQuestionsCollectionIncremental(examsList) {
+      let signatures = {}, questionKeys = {};
+      try { signatures = JSON.parse(localStorage.getItem('alshamel_cloud_exam_signatures') || '{}') || {}; } catch (e) {}
+      try { questionKeys = JSON.parse(localStorage.getItem('alshamel_cloud_question_keys') || '{}') || {}; } catch (e) {}
+      const nextSignatures = { ...signatures };
+      const nextQuestionKeys = { ...questionKeys };
+      let batch = writeBatch(db), operations = 0, changedExams = 0, changedQuestions = 0;
+      const commits = [];
+      const commit = () => {
         if (!operations) return;
-        await batch.commit();
+        commits.push(batch.commit());
         batch = writeBatch(db);
         operations = 0;
       };
       for (const exam of examsList) {
-        if (!exam || !Array.isArray(exam.questions)) continue;
-        for (let index = 0; index < exam.questions.length; index++) {
-          const q = typeof normalizeQuestion === 'function'
-            ? normalizeQuestion(exam.questions[index]) : exam.questions[index];
-          if (!q || !q.q) continue;
+        if (!exam || !exam.id || !Array.isArray(exam.questions)) continue;
+        const normalizedQuestions = exam.questions.map(q => typeof normalizeQuestion === 'function' ? normalizeQuestion(q) : q).filter(q => q && q.q);
+        const signature = JSON.stringify({
+          id: exam.id, title: exam.title || '', date: exam.date || '', maxScore: exam.maxScore || 100,
+          questions: normalizedQuestions
+        });
+        if (signatures[String(exam.id)] === signature) continue;
+        changedExams++;
+        nextSignatures[String(exam.id)] = signature;
+        const newKeys = [];
+        for (let index = 0; index < normalizedQuestions.length; index++) {
+          const q = normalizedQuestions[index];
           const questionId = String(q.id ?? index + 1);
-          const safeId = encodeURIComponent(String(exam.id || 'exam') + '__' + questionId);
+          const safeId = encodeURIComponent(String(exam.id) + '__' + questionId);
+          newKeys.push(safeId);
           batch.set(doc(db, 'questions', safeId), {
-            examId: String(exam.id || ''),
-            examTitle: String(exam.title || ''),
-            questionId,
-            q: String(q.q),
-            options: Array.isArray(q.options) ? q.options.map(v => String(v ?? '')) : [],
-            correct: Number.isInteger(q.correct) ? q.correct : Number(q.correct) || 0,
-            exp: Array.isArray(q.exp) ? q.exp.map(v => String(v ?? '')) : [],
-            note: String(q.note || ''),
-            source: typeof q.source === 'string' ? q.source : String(q.source || ''),
-            updated_at: new Date().toISOString()
+            examId: String(exam.id), examTitle: String(exam.title || ''), questionId, questionIndex: index,
+            question: q, updated_at: new Date().toISOString()
           }, { merge: true });
-          operations++;
-          total++;
-          if (operations >= 450) await commit();
+          operations++; changedQuestions++;
+          if (operations >= 450) commit();
         }
+        const newKeySet = new Set(newKeys);
+        for (const oldKey of (questionKeys[String(exam.id)] || [])) {
+          if (!newKeySet.has(oldKey)) {
+            batch.delete(doc(db, 'questions', oldKey));
+            operations++;
+            if (operations >= 450) commit();
+          }
+        }
+        nextQuestionKeys[String(exam.id)] = newKeys;
+        if (!normalizedQuestions.length && operations >= 449) commit();
       }
-      await commit();
-      return total;
+      commit();
+      await Promise.all(commits);
+      localStorage.setItem('alshamel_cloud_exam_signatures', JSON.stringify(nextSignatures));
+      localStorage.setItem('alshamel_cloud_question_keys', JSON.stringify(nextQuestionKeys));
+      return { changedExams, changedQuestions };
     }
 
     window.syncExamsToCloud = async function(options = {}) {
@@ -8289,32 +8340,15 @@ async function activateApp() {
       try {
         const jsonStr = JSON.stringify(latest);
         origSetItem('alshamel_exams_db', jsonStr);
-        // حجم محافظ بالرموز لتجنب تجاوز 1 MiB مع النصوص العربية UTF-8.
-        const CHUNK_SIZE = 250000;
-        const totalChunks = Math.ceil(jsonStr.length / CHUNK_SIZE);
-        for (let i = 0; i < totalChunks; i++) {
-          const part = jsonStr.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
-          await setDoc(doc(db, 'app_data', 'exams_chunk_' + i), {
-            data: part, index: i, updatedAt: Date.now()
-          });
-        }
+        const changed = await syncQuestionsCollectionIncremental(latest);
+        const examCatalog = latest.map(ex => ({ id: String(ex.id || ''), title: String(ex.title || ''), date: String(ex.date || ''), maxScore: Number(ex.maxScore) || 100 }));
         await setDoc(examsDocRef, {
-          isChunked: true,
-          totalChunks,
-          questionsCollection: 'questions',
+          schemaVersion: 2,
+          questionsCollection: 'questions-v2',
+          examCatalog,
           updatedAt: Date.now()
         });
-        // اكتب الأسئلة أيضاً في مجموعة questions كنسخة مستقلة؛ هذا يحافظ على
-        // وصول السؤال الجديد حتى لو تأخر تحميل أجزاء بنك الامتحانات لدى العميل.
-        try {
-          const directQuestionsCount = await syncQuestionsCollection(latest);
-          console.log('تمت مزامنة الأسئلة مع السحابة (' + totalChunks + ' أجزاء، ' + directQuestionsCount + ' سؤالاً).');
-        } catch (questionsError) {
-          // النشر الأساسي يعتمد على exams_chunk_*؛ لا تفشل العملية إذا كانت
-          // قواعد مجموعة questions القديمة لا تسمح بالكتابة إليها.
-          console.warn('تعذرت مزامنة النسخة المفردة للأسئلة، مع بقاء بنك الامتحانات منشوراً:', questionsError);
-        }
-        if (!silent) alert('تم رفع ومزامنة الأسئلة إلى Firebase بنجاح.');
+        if (!silent) alert('تمت مزامنة ' + changed.changedQuestions + ' سؤالاً جديداً/معدلاً فقط مع Firebase بنجاح.');
         return true;
       } catch (err) {
         console.error('فشل رفع الأسئلة للسحابة:', err);
@@ -8361,6 +8395,32 @@ async function activateApp() {
           // يرفع المالك نسخته الحالية بزر النشر بعد تسجيل الدخول.
           if (isOwnerUser() && !meta.isChunked && meta.examsJson) {
             console.warn('تم تجاهل نسخة examsJson القديمة للمالك حفاظاً على بنك الأسئلة المحلي.');
+            return;
+          }
+          if (meta.questionsCollection === 'questions-v2') {
+            const questionSnaps = await getDocs(collection(db, 'questions'));
+            const byExam = {};
+            questionSnaps.forEach(questionSnap => {
+              const row = questionSnap.data() || {};
+              const examId = String(row.examId || '');
+              if (!examId || !row.question) return;
+              if (!byExam[examId]) byExam[examId] = [];
+              byExam[examId].push({ index: Number(row.questionIndex) || 0, question: row.question });
+            });
+            const catalog = Array.isArray(meta.examCatalog) ? meta.examCatalog : [];
+            const cloudExams = normalizeExamsSources(catalog.map(exam => ({
+              ...exam,
+              questions: (byExam[String(exam.id)] || []).sort((a, b) => a.index - b.index).map(row => row.question)
+            })));
+            if (cloudExams.length) {
+              window.EXAMS_DB = cloudExams;
+              if (typeof EXAMS_DB !== 'undefined') EXAMS_DB = cloudExams;
+              const cloudJson = JSON.stringify(cloudExams);
+              origSetItem('alshamel_exam_database_v1', cloudJson);
+              origSetItem('alshamel_exams_db', cloudJson);
+              if (typeof window.renderAdminPanel === 'function') window.renderAdminPanel();
+              if (typeof window.renderHomeExams === 'function') window.renderHomeExams();
+            }
             return;
           }
           let fullJson = null;
@@ -8980,25 +9040,13 @@ if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
       pubBtn.innerText = '⚡ جاري النشر السريع...';
       pubBtn.disabled = true;
       try {
-        const latest = (typeof getLatestLocalExams === 'function' && getLatestLocalExams()) || (typeof EXAMS_DB !== 'undefined' ? EXAMS_DB : []);
-        if (typeof db !== 'undefined' && typeof setDoc === 'function' && typeof doc === 'function') {
-          for (const ex of latest) {
-            if (Array.isArray(ex.questions)) {
-              const lastQs = ex.questions.slice(-20);
-              for (const q of lastQs) {
-                if (q && q.id) {
-                  await setDoc(doc(db, 'questions', String(q.id)), { ...q, examId: ex.id || 'general', updatedAt: Date.now() }, { merge: true });
-                }
-              }
-            }
-          }
-        }
-        if (typeof window.syncExamsToCloud === 'function') {
-          await Promise.race([window.syncExamsToCloud(), new Promise(r => setTimeout(r, 3000))]);
-        }
+        if (typeof window.syncExamsToCloud !== 'function') throw new Error('وحدة Firebase لم تُحمّل بعد.');
+        const synced = await window.syncExamsToCloud({ silent: true });
+        if (!synced) throw new Error('لم تكتمل المزامنة؛ تحقق من تسجيل دخول المالك والاتصال بالإنترنت.');
         pubBtn.innerText = '✅ تم النشر للجميع بنجاح!';
       } catch (err) {
-        pubBtn.innerText = '✅ تم الحفظ والمزامنة!';
+        console.error('Fast publish failed:', err);
+        pubBtn.innerText = '⚠️ فشل النشر - أعد المحاولة';
       } finally {
         setTimeout(() => { pubBtn.disabled = false; pubBtn.innerText = '☁️ نشر الأسئلة للجميع'; }, 1500);
       }
