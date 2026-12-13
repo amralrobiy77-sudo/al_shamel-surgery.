@@ -8403,16 +8403,25 @@ async function activateApp() {
             questionSnaps.forEach(questionSnap => {
               const row = questionSnap.data() || {};
               const examId = String(row.examId || '');
-              if (!examId || !row.question) return;
+              // دعم الصيغة الجديدة والصيغة القديمة للمستندات.
+              const compatibleQuestion = row.question || (row.q ? {
+                id: row.questionId || questionSnap.id,
+                q: row.q, options: Array.isArray(row.options) ? row.options : [],
+                correct: Number(row.correct) || 0, exp: Array.isArray(row.exp) ? row.exp : [],
+                note: row.note || '', source: row.source || ''
+              } : null);
+              if (!examId || !compatibleQuestion) return;
               if (!byExam[examId]) byExam[examId] = [];
-              byExam[examId].push({ index: Number(row.questionIndex) || 0, question: row.question });
+              byExam[examId].push({ index: Number(row.questionIndex) || 0, question: compatibleQuestion });
             });
             const catalog = Array.isArray(meta.examCatalog) ? meta.examCatalog : [];
             const cloudExams = normalizeExamsSources(catalog.map(exam => ({
               ...exam,
               questions: (byExam[String(exam.id)] || []).sort((a, b) => a.index - b.index).map(row => row.question)
             })));
-            if (cloudExams.length) {
+            const loadedQuestions = cloudExams.reduce((sum, exam) => sum + (Array.isArray(exam.questions) ? exam.questions.length : 0), 0);
+            // لا تستبدل بنكاً محلياً صالحاً بامتحانات فارغة إذا كانت القراءة ناقصة.
+            if (cloudExams.length && loadedQuestions > 0) {
               window.EXAMS_DB = cloudExams;
               if (typeof EXAMS_DB !== 'undefined') EXAMS_DB = cloudExams;
               const cloudJson = JSON.stringify(cloudExams);
@@ -8420,6 +8429,8 @@ async function activateApp() {
               origSetItem('alshamel_exams_db', cloudJson);
               if (typeof window.renderAdminPanel === 'function') window.renderAdminPanel();
               if (typeof window.renderHomeExams === 'function') window.renderHomeExams();
+            } else {
+              console.warn('تم تجاهل نسخة questions-v2 الفارغة حفاظاً على الأسئلة المحلية.');
             }
             return;
           }
