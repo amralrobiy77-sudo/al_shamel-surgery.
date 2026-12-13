@@ -8304,8 +8304,16 @@ async function activateApp() {
           questionsCollection: 'questions',
           updatedAt: Date.now()
         });
-     //   const directQuestionsCount = await syncQuestionsCollection(latest);
-      //  console.log('تمت مزامنة الأسئلة مع السحابة (' + totalChunks + ' أجزاء، ' + directQuestionsCount + ' سؤالاً).');
+        // اكتب الأسئلة أيضاً في مجموعة questions كنسخة مستقلة؛ هذا يحافظ على
+        // وصول السؤال الجديد حتى لو تأخر تحميل أجزاء بنك الامتحانات لدى العميل.
+        try {
+          const directQuestionsCount = await syncQuestionsCollection(latest);
+          console.log('تمت مزامنة الأسئلة مع السحابة (' + totalChunks + ' أجزاء، ' + directQuestionsCount + ' سؤالاً).');
+        } catch (questionsError) {
+          // النشر الأساسي يعتمد على exams_chunk_*؛ لا تفشل العملية إذا كانت
+          // قواعد مجموعة questions القديمة لا تسمح بالكتابة إليها.
+          console.warn('تعذرت مزامنة النسخة المفردة للأسئلة، مع بقاء بنك الامتحانات منشوراً:', questionsError);
+        }
         if (!silent) alert('تم رفع ومزامنة الأسئلة إلى Firebase بنجاح.');
         return true;
       } catch (err) {
@@ -8505,7 +8513,7 @@ async function activateApp() {
           });
         });
 
-        document.getElementById('rq-save-btn').addEventListener('click', function() {
+        document.getElementById('rq-save-btn').addEventListener('click', async function() {
           const exam = typeof adminCurrentExam === 'function' ? adminCurrentExam() : null;
           if (!exam) { alert('اختر الامتحان الذي تريد إضافة السؤال إليه من القائمة أعلاه أولاً.'); return; }
           const qType = document.getElementById('rq-type').value;
@@ -8533,30 +8541,37 @@ const qBoard = document.getElementById('rq-board').value;
           createdAt: Date.now()
         };
         exam.questions.push(newQObj);
-        if (typeof saveLocalExamEdits === 'function') saveLocalExamEdits();
-        if (typeof window.saveQuestionToFirestore === 'function') window.saveQuestionToFirestore(newQObj);
-        if (typeof window.syncExamsToCloud === 'function') window.syncExamsToCloud();
-        if (typeof renderAdminPanel === 'function') renderAdminPanel();
-        document.getElementById('rq-text').value = '';
-        document.getElementById('rq-answer').value = '';
-        if (document.getElementById('rq-custom-exam')) document.getElementById('rq-custom-exam').value = '';
-        document.getElementById('rq-img-input').value = '';
-        document.getElementById('rq-img-preview').style.display = 'none';
-        compressedImageBase64 = '';
-        alert('✅ تم حفظ السؤال وظهوره في Firestore ومزامنته بنجاح!');
+        const saveButton = document.getElementById('rq-save-btn');
+        saveButton.disabled = true;
+        saveButton.textContent = 'جارٍ حفظ السؤال ومزامنته...';
+        try {
+          if (typeof saveLocalExamEdits === 'function') {
+            window.__suppressExamAutoSync = true;
+            try { saveLocalExamEdits(); } finally { window.__suppressExamAutoSync = false; }
+          }
+          if (window.firebaseReady) await window.firebaseReady;
+          if (typeof window.syncExamsToCloud !== 'function') throw new Error('وحدة Firebase لم تُحمّل بعد.');
+          const synced = await window.syncExamsToCloud({silent:true});
+          if (!synced) throw new Error('تعذرت المزامنة. تأكد من تسجيل دخول المالك وصلاحيات Firestore.');
+          if (typeof renderAdminPanel === 'function') renderAdminPanel();
+          document.getElementById('rq-text').value = '';
+          document.getElementById('rq-answer').value = '';
+          if (document.getElementById('rq-custom-exam')) document.getElementById('rq-custom-exam').value = '';
+          if (document.getElementById('rq-session')) document.getElementById('rq-session').value = '';
+          if (document.getElementById('rq-date')) document.getElementById('rq-date').value = '';
+          document.getElementById('rq-img-input').value = '';
+          document.getElementById('rq-img-preview').style.display = 'none';
+          compressedImageBase64 = '';
+          alert('✅ تم حفظ السؤال ومزامنته فعلياً مع Firebase، وسيظهر للزبائن عند تحديث التطبيق.');
+        } catch (error) {
+          console.error('Rich question publish failed:', error);
+          // أبقِ السؤال محلياً، لكن لا ندّعي وصوله للزبائن.
+          alert('⚠️ حُفظ السؤال على هذا الجهاز فقط ولم يكتمل نشره للزبائن:\n' + (error.message || error));
+        } finally {
+          saveButton.disabled = false;
+          saveButton.textContent = 'حفظ السؤال ومزامنته للسحابة';
+        }
 
-        if (document.getElementById('rq-session')) document.getElementById('rq-session').value = '';
-        if (document.getElementById('rq-date')) document.getElementById('rq-date').value = '';
-        document.getElementById('rq-img-input').value = '';
-        document.getElementById('rq-img-preview').style.display = 'none';
-        compressedImageBase64 = '';
-        alert('✅ تم حفظ السؤال وظهوره في Firestore ومزامنته بنجاح!');
-
-        document.getElementById('rq-img-input').value = '';
-        document.getElementById('rq-img-preview').style.display = 'none';
-        compressedImageBase64 = '';
-        alert('✅ تم حفظ السؤال وظهوره في Firestore ومزامنته بنجاح!');
- 
         });
       }
 
