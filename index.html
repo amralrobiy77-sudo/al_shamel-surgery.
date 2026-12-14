@@ -387,6 +387,7 @@
               <button class="btn" style="background:#198754" onclick="adminEditExam()">تعديل بيانات الامتحان</button>
               <button class="btn" style="background:#b02a37" onclick="adminDeleteExam()">حذف الامتحان المحدد</button>
               <button class="btn" style="background:#0284c7" onclick="(async function(btn){btn.disabled=true;btn.textContent='جاري النشر إلى Firebase...';try{if(window.firebaseReady)await window.firebaseReady;if(typeof window.syncExamsToCloud!=='function')throw new Error('لم تكتمل تهيئة Firebase بعد.');const ok=await window.syncExamsToCloud();if(!ok)throw new Error('رفض Firebase عملية النشر؛ تحقق من Authentication وقواعد Firestore.');alert('✅ تم نشر الأسئلة للجميع، وحُفظ كل سؤال في مجموعة questions.');}catch(e){console.error(e);alert('❌ تعذر النشر إلى Firebase: '+e.message);}finally{btn.disabled=false;btn.textContent='☁️ نشر الأسئلة للجميع';}})(this)">☁️ نشر الأسئلة للجميع</button>
+              <button class="btn" style="background:#7c3aed" onclick="(async function(btn){if(!confirm('سيعيد هذا رفع جميع الأسئلة الموجودة في هذا الجهاز إلى Firebase حتى لو كانت المزامنة السابقة تعرض 0. هل أخذت نسخة احتياطية حديثة؟'))return;btn.disabled=true;btn.textContent='جاري النشر الكامل...';try{if(window.firebaseReady)await window.firebaseReady;if(typeof window.syncExamsToCloud!=='function')throw new Error('لم تكتمل تهيئة Firebase بعد.');const ok=await window.syncExamsToCloud({forceFull:true});if(!ok)throw new Error('رفض Firebase النشر الكامل؛ تحقق من الحساب والاتصال.');alert('✅ تم نشر جميع الأسئلة الموجودة على هذا الجهاز إلى Firebase.');}catch(e){console.error(e);alert('❌ تعذر النشر الكامل: '+e.message);}finally{btn.disabled=false;btn.textContent='🚀 نشر كامل إجباري لكل الأسئلة';}})(this)">🚀 نشر كامل إجباري لكل الأسئلة</button>
 
             </div>
             <div class="card">
@@ -8273,7 +8274,8 @@ async function activateApp() {
       return null;
     }
 
-    async function syncQuestionsCollectionIncremental(examsList) {
+    async function syncQuestionsCollectionIncremental(examsList, options = {}) {
+      const forceFull = options && options.forceFull === true;
       let signatures = {}, questionKeys = {};
       try { signatures = JSON.parse(localStorage.getItem('alshamel_cloud_exam_signatures') || '{}') || {}; } catch (e) {}
       try { questionKeys = JSON.parse(localStorage.getItem('alshamel_cloud_question_keys') || '{}') || {}; } catch (e) {}
@@ -8294,7 +8296,7 @@ async function activateApp() {
           id: exam.id, title: exam.title || '', date: exam.date || '', maxScore: exam.maxScore || 100,
           questions: normalizedQuestions
         });
-        if (signatures[String(exam.id)] === signature) continue;
+        if (!forceFull && signatures[String(exam.id)] === signature) continue;
         changedExams++;
         nextSignatures[String(exam.id)] = signature;
         const newKeys = [];
@@ -8340,7 +8342,7 @@ async function activateApp() {
       try {
         const jsonStr = JSON.stringify(latest);
         origSetItem('alshamel_exams_db', jsonStr);
-        const changed = await syncQuestionsCollectionIncremental(latest);
+        const changed = await syncQuestionsCollectionIncremental(latest, options);
         const examCatalog = latest.map(ex => ({ id: String(ex.id || ''), title: String(ex.title || ''), date: String(ex.date || ''), maxScore: Number(ex.maxScore) || 100 }));
         await setDoc(examsDocRef, {
           schemaVersion: 2,
