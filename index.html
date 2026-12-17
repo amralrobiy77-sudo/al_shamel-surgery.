@@ -8369,10 +8369,15 @@ async function activateApp() {
     };
 
     let cloudListenerCheckInProgress = false;
+    let cloudListenerStartPending = false;
 
     function startCloudExamListener() {
-      // لا تبدأ قراءة Firestore قبل وجود جلسة مصادقة صالحة.
-      if (cloudListenerUnsubscribe || cloudListenerCheckInProgress) return;
+      // إذا وصل طلب تشغيل جديد أثناء فحص الاشتراك، أعد الفحص بعد انتهاء الحالي.
+      if (cloudListenerUnsubscribe) return;
+      if (cloudListenerCheckInProgress) {
+        cloudListenerStartPending = true;
+        return;
+      }
 
       // حساب المالك المعتمد يستطيع قراءة بيانات الامتحانات مباشرة.
       if (isOwnerUser()) {
@@ -8403,6 +8408,11 @@ async function activateApp() {
         console.warn('تعذر التحقق من اشتراك الطالب:', error);
       }).finally(() => {
         cloudListenerCheckInProgress = false;
+        if (cloudListenerStartPending) {
+          cloudListenerStartPending = false;
+          // إعادة التحقق بعد انتهاء الفحص السابق، خصوصاً إذا تم التفعيل أثناءه.
+          if (!cloudListenerUnsubscribe) startCloudExamListener();
+        }
       });
     }
 
