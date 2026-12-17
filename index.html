@@ -8368,23 +8368,42 @@ async function activateApp() {
       }
     };
 
-    function startCloudExamListener() {
-      if (cloudListenerUnsubscribe) return;
-      if (!isOwnerUser()) {
-        const user = auth.currentUser;
-        attachCloudExamListener();
+    let cloudListenerCheckInProgress = false;
 
-        if (!user) return;
-        getDoc(doc(db, 'subscriptions', user.uid)).then(subscriptionSnap => {
-          const data = subscriptionSnap.exists() ? subscriptionSnap.data() : null;
-          if (data && data.status === 'active' && data.expires_at &&
-              typeof data.expires_at.toDate === 'function' && data.expires_at.toDate() > new Date()) {
-            attachCloudExamListener();
-          }
-        }).catch(error => console.warn('تعذر التحقق من اشتراك الطالب:', error));
+    function startCloudExamListener() {
+      // لا تبدأ قراءة Firestore قبل وجود جلسة مصادقة صالحة.
+      if (cloudListenerUnsubscribe || cloudListenerCheckInProgress) return;
+
+      // حساب المالك المعتمد يستطيع قراءة بيانات الامتحانات مباشرة.
+      if (isOwnerUser()) {
+        attachCloudExamListener();
         return;
       }
-      attachCloudExamListener();
+
+      // الطالب يجب أن يكون قد سجّل الدخول المجهول بعد إدخال رمز التفعيل.
+      const user = auth.currentUser;
+      if (!user || user.isAnonymous !== true) return;
+
+      cloudListenerCheckInProgress = true;
+      getDoc(doc(db, 'subscriptions', user.uid)).then(subscriptionSnap => {
+        // تأكد أن الجلسة لم تتغير أثناء فحص الاشتراك.
+        const currentUser = auth.currentUser;
+        if (!currentUser || currentUser.uid !== user.uid || currentUser.isAnonymous !== true) return;
+
+        const data = subscriptionSnap.exists() ? subscriptionSnap.data() : null;
+        const isActive = !!(data && data.status === 'active' && data.expires_at &&
+          typeof data.expires_at.toDate === 'function' && data.expires_at.toDate() > new Date());
+
+        if (isActive) {
+          attachCloudExamListener();
+        } else {
+          console.warn('اشتراك الطالب غير نشط أو منتهي؛ لن يتم تحميل الأسئلة السحابية.');
+        }
+      }).catch(error => {
+        console.warn('تعذر التحقق من اشتراك الطالب:', error);
+      }).finally(() => {
+        cloudListenerCheckInProgress = false;
+      });
     }
 
     function attachCloudExamListener() {
@@ -8460,7 +8479,11 @@ async function activateApp() {
             }
           }
         } catch (e) { console.error('خطأ في قراءة بيانات السحابة:', e); }
-      }, error => console.error('تعذر استقبال تحديثات Firestore:', error));
+      }, error => {
+        console.error('تعذر استقبال تحديثات Firestore:', error);
+        // مستمع Firestore يتوقف بعد خطأ الصلاحيات؛ اسمح بإعادة المحاولة بعد تصحيح الجلسة.
+        cloudListenerUnsubscribe = null;
+      });
     }
 
     // عند إعادة فتح التطبيق، تحقق من الاشتراك الحالي أو جلسة المالك.
