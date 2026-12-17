@@ -1,4 +1,4 @@
-const CACHE_NAME = 'al-shamel-surgery-v26';
+const CACHE_NAME = 'al-shamel-surgery-v27';
 
 const APP_SHELL = [
   './',
