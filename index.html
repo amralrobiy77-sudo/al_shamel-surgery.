@@ -386,7 +386,7 @@
               <button class="btn" onclick="adminAddQuestion()">+ إضافة سؤال لهذا الامتحان</button>
               <button class="btn" style="background:#198754" onclick="adminEditExam()">تعديل بيانات الامتحان</button>
               <button class="btn" style="background:#b02a37" onclick="adminDeleteExam()">حذف الامتحان المحدد</button>
-              <button class="btn" style="background:#0284c7" onclick="(async function(btn){btn.disabled=true;btn.textContent='جاري النشر إلى Firebase...';try{if(window.firebaseReady)await window.firebaseReady;if(typeof window.syncExamsToCloud!=='function')throw new Error('لم تكتمل تهيئة Firebase بعد.');const ok=await window.syncExamsToCloud();if(!ok)throw new Error('رفض Firebase عملية النشر؛ تحقق من Authentication وقواعد Firestore.');alert('✅ تم نشر الأسئلة للجميع، وحُفظ كل سؤال في مجموعة questions.');}catch(e){console.error(e);alert('❌ تعذر النشر إلى Firebase: '+e.message);}finally{btn.disabled=false;btn.textContent='☁️ نشر الأسئلة للجميع';}})(this)">☁️ نشر الأسئلة للجميع</button>
+              <button class="btn" style="background:#0284c7" onclick="(async function(btn){btn.disabled=true;btn.textContent='جاري النشر إلى Firebase...';try{if(window.firebaseReady)await window.firebaseReady;if(typeof window.syncExamsToCloud!=='function')throw new Error('لم تكتمل تهيئة Firebase بعد.');const ok=await window.syncExamsToCloud({forceFull:true});if(!ok)throw new Error('رفض Firebase عملية النشر؛ تحقق من Authentication وقواعد Firestore.');alert('✅ تم نشر الأسئلة للجميع، وحُفظ كل سؤال في مجموعة questions.');}catch(e){console.error(e);alert('❌ تعذر النشر إلى Firebase: '+e.message);}finally{btn.disabled=false;btn.textContent='☁️ نشر الأسئلة للجميع';}})(this)">☁️ نشر الأسئلة للجميع</button>
               <button class="btn" style="background:#7c3aed" onclick="(async function(btn){if(!confirm('سيعيد هذا رفع جميع الأسئلة الموجودة في هذا الجهاز إلى Firebase حتى لو كانت المزامنة السابقة تعرض 0. هل أخذت نسخة احتياطية حديثة؟'))return;btn.disabled=true;btn.textContent='جاري النشر الكامل...';try{if(window.firebaseReady)await window.firebaseReady;if(typeof window.syncExamsToCloud!=='function')throw new Error('لم تكتمل تهيئة Firebase بعد.');const ok=await window.syncExamsToCloud({forceFull:true});if(!ok)throw new Error('رفض Firebase النشر الكامل؛ تحقق من الحساب والاتصال.');alert('✅ تم نشر جميع الأسئلة الموجودة على هذا الجهاز إلى Firebase.');}catch(e){console.error(e);alert('❌ تعذر النشر الكامل: '+e.message);}finally{btn.disabled=false;btn.textContent='🚀 نشر كامل إجباري لكل الأسئلة';}})(this)">🚀 نشر كامل إجباري لكل الأسئلة</button>
 
             </div>
@@ -8076,7 +8076,7 @@ async function activateApp() {
         try {
             if (window.firebaseReady) await window.firebaseReady;
             if (typeof window.syncExamsToCloud !== 'function') throw new Error('وحدة Firebase لم تُحمّل.');
-            const synced = await window.syncExamsToCloud({silent:true});
+            const synced = await window.syncExamsToCloud({silent:true,forceFull:true});
             cloudStatus = synced
                 ? 'تمت مزامنة المجموعة مع Firebase بنجاح.'
                 : 'تم الحفظ محلياً، لكن تعذرت مزامنة Firebase. راجع إعدادات Firestore والصلاحيات.';
@@ -8108,7 +8108,7 @@ async function activateApp() {
             try { saveLocalExamEdits(); } finally { window.__suppressExamAutoSync = false; }
             if (window.firebaseReady) await window.firebaseReady;
             if (typeof window.syncExamsToCloud !== 'function') throw new Error('وحدة Firebase لم تُحمّل بعد.');
-            const synced = await window.syncExamsToCloud({silent:true});
+            const synced = await window.syncExamsToCloud({silent:true,forceFull:true});
             if (!synced) throw new Error('تعذر نشر حذف السؤال. تحقق من تسجيل دخول المالك والاتصال.');
             renderAdminPanel();
             alert('✅ تم حذف السؤال ونشر الحذف إلى Firebase بنجاح.');
@@ -8459,6 +8459,7 @@ async function activateApp() {
               origSetItem('alshamel_exam_database_v1', cloudJson);
               origSetItem('alshamel_exams_db', cloudJson);
               if (typeof window.renderAdminPanel === 'function') window.renderAdminPanel();
+              if (typeof window.renderExamsList === 'function') window.renderExamsList();
               if (typeof window.renderHomeExams === 'function') window.renderHomeExams();
             } else {
               console.warn('تم تجاهل نسخة questions-v2 الفارغة حفاظاً على الأسئلة المحلية.');
@@ -8485,6 +8486,7 @@ async function activateApp() {
               origSetItem('alshamel_exam_database_v1', cloudJson);
               origSetItem('alshamel_exams_db', cloudJson);
               if (typeof window.renderAdminPanel === 'function') window.renderAdminPanel();
+              if (typeof window.renderExamsList === 'function') window.renderExamsList();
               if (typeof window.renderHomeExams === 'function') window.renderHomeExams();
             }
           }
@@ -8657,7 +8659,7 @@ const qBoard = document.getElementById('rq-board').value;
           }
           if (window.firebaseReady) await window.firebaseReady;
           if (typeof window.syncExamsToCloud !== 'function') throw new Error('وحدة Firebase لم تُحمّل بعد.');
-          const synced = await window.syncExamsToCloud({silent:true});
+          const synced = await window.syncExamsToCloud({silent:true,forceFull:true});
           if (!synced) throw new Error('تعذرت المزامنة. تأكد من تسجيل دخول المالك وصلاحيات Firestore.');
           if (typeof renderAdminPanel === 'function') renderAdminPanel();
           document.getElementById('rq-text').value = '';
@@ -9146,6 +9148,7 @@ if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
               localStorage.setItem('alshamel_last_cloud_ts', String(maxTime));
               window.EXAMS_DB = parsed;
               if (typeof EXAMS_DB !== 'undefined') EXAMS_DB = parsed;
+              if (typeof window.renderExamsList === 'function') window.renderExamsList();
               if (typeof window.renderHomeExams === 'function') window.renderHomeExams();
               if (typeof window.renderAdminPanel === 'function') window.renderAdminPanel();
             }
