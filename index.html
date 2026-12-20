@@ -386,8 +386,8 @@
               <button class="btn" onclick="adminAddQuestion()">+ إضافة سؤال لهذا الامتحان</button>
               <button class="btn" style="background:#198754" onclick="adminEditExam()">تعديل بيانات الامتحان</button>
               <button class="btn" style="background:#b02a37" onclick="adminDeleteExam()">حذف الامتحان المحدد</button>
-              <button class="btn" style="background:#0284c7" onclick="(async function(btn){btn.disabled=true;btn.textContent='جاري النشر إلى Firebase...';try{if(window.firebaseReady)await window.firebaseReady;if(typeof window.syncExamsToCloud!=='function')throw new Error('لم تكتمل تهيئة Firebase بعد.');const ok=await window.syncExamsToCloud({forceFull:true});if(!ok)throw new Error('رفض Firebase عملية النشر؛ تحقق من Authentication وقواعد Firestore.');alert('✅ تم نشر الأسئلة للجميع، وحُفظ كل سؤال في مجموعة questions.');}catch(e){console.error(e);alert('❌ تعذر النشر إلى Firebase: '+e.message);}finally{btn.disabled=false;btn.textContent='☁️ نشر الأسئلة للجميع';}})(this)">☁️ نشر الأسئلة للجميع</button>
-              <button class="btn" style="background:#7c3aed" onclick="(async function(btn){if(!confirm('سيعيد هذا رفع جميع الأسئلة الموجودة في هذا الجهاز إلى Firebase حتى لو كانت المزامنة السابقة تعرض 0. هل أخذت نسخة احتياطية حديثة؟'))return;btn.disabled=true;btn.textContent='جاري النشر الكامل...';try{if(window.firebaseReady)await window.firebaseReady;if(typeof window.syncExamsToCloud!=='function')throw new Error('لم تكتمل تهيئة Firebase بعد.');const ok=await window.syncExamsToCloud({forceFull:true});if(!ok)throw new Error('رفض Firebase النشر الكامل؛ تحقق من الحساب والاتصال.');alert('✅ تم نشر جميع الأسئلة الموجودة على هذا الجهاز إلى Firebase.');}catch(e){console.error(e);alert('❌ تعذر النشر الكامل: '+e.message);}finally{btn.disabled=false;btn.textContent='🚀 نشر كامل إجباري لكل الأسئلة';}})(this)">🚀 نشر كامل إجباري لكل الأسئلة</button>
+              <button class="btn" style="background:#0284c7" onclick="(async function(btn){if(!confirm('سيتم اعتماد نسخة الأسئلة الموجودة في حساب المالك كمصدر نهائي، ومطابقة مجموعة questions في Firebase معها، بما في ذلك حذف أي مستندات زائدة. هل تريد المتابعة؟'))return;btn.disabled=true;btn.textContent='جاري النشر إلى Firebase...';try{if(window.firebaseReady)await window.firebaseReady;if(typeof window.syncExamsToCloud!=='function')throw new Error('لم تكتمل تهيئة Firebase بعد.');const ok=await window.syncExamsToCloud({forceFull:true});if(!ok)throw new Error('رفض Firebase عملية النشر؛ تحقق من Authentication وقواعد Firestore.');alert('✅ تم نشر الأسئلة للجميع، وحُفظ كل سؤال في مجموعة questions.');}catch(e){console.error(e);alert('❌ تعذر النشر إلى Firebase: '+e.message);}finally{btn.disabled=false;btn.textContent='☁️ نشر الأسئلة للجميع';}})(this)">☁️ نشر الأسئلة للجميع</button>
+              <button class="btn" style="background:#7c3aed" onclick="(async function(btn){if(!confirm('سيتم اعتماد النسخة المحلية الحالية كمصدر نهائي، ورفع جميع أسئلتها وحذف كل المستندات الزائدة من مجموعة questions في Firebase. هل تريد المتابعة؟'))return;btn.disabled=true;btn.textContent='جاري النشر الكامل...';try{if(window.firebaseReady)await window.firebaseReady;if(typeof window.syncExamsToCloud!=='function')throw new Error('لم تكتمل تهيئة Firebase بعد.');const ok=await window.syncExamsToCloud({forceFull:true});if(!ok)throw new Error('رفض Firebase النشر الكامل؛ تحقق من الحساب والاتصال.');alert('✅ تم نشر جميع الأسئلة الموجودة على هذا الجهاز إلى Firebase.');}catch(e){console.error(e);alert('❌ تعذر النشر الكامل: '+e.message);}finally{btn.disabled=false;btn.textContent='🚀 نشر كامل إجباري لكل الأسئلة';}})(this)">🚀 نشر كامل إجباري لكل الأسئلة</button>
 
             </div>
             <div class="card">
@@ -8274,60 +8274,89 @@ async function activateApp() {
       return null;
     }
 
-    async function syncQuestionsCollectionIncremental(examsList, options = {}) {
-      const forceFull = options && options.forceFull === true;
-      let signatures = {}, questionKeys = {};
-      try { signatures = JSON.parse(localStorage.getItem('alshamel_cloud_exam_signatures') || '{}') || {}; } catch (e) {}
-      try { questionKeys = JSON.parse(localStorage.getItem('alshamel_cloud_question_keys') || '{}') || {}; } catch (e) {}
-      const nextSignatures = { ...signatures };
-      const nextQuestionKeys = { ...questionKeys };
-      let batch = writeBatch(db), operations = 0, changedExams = 0, changedQuestions = 0;
-      const commits = [];
-      const commit = () => {
+    // مطابقة كاملة: نسخة المالك المحلية هي المصدر المعتمد، ولا نعتمد على
+    // قائمة مفاتيح محلية قديمة عند تحديد المستندات الزائدة في Firestore.
+    async function syncQuestionsCollectionAuthoritative(examsList) {
+      const desired = new Map();
+      const catalogIds = new Set();
+      const nextSignatures = {};
+      const nextQuestionKeys = {};
+
+      for (const exam of examsList) {
+        if (!exam || exam.id == null || !Array.isArray(exam.questions)) continue;
+        const examId = String(exam.id);
+        if (!examId || catalogIds.has(examId)) {
+          throw new Error('توجد معرفات امتحانات مفقودة أو مكررة؛ أوقفنا النشر لحماية البيانات.');
+        }
+        catalogIds.add(examId);
+        const normalizedQuestions = exam.questions
+          .map(q => typeof normalizeQuestion === 'function' ? normalizeQuestion(q) : q)
+          .filter(q => q && (q.q || q.question));
+        const newKeys = [];
+        normalizedQuestions.forEach((q, index) => {
+          const questionId = String(q.id ?? index + 1);
+          const safeId = encodeURIComponent(examId + '__' + questionId);
+          if (desired.has(safeId)) {
+            throw new Error('معرّف سؤال مكرر (' + questionId + ') في امتحان ' + examId + '. لم يتم النشر.');
+          }
+          desired.set(safeId, {
+            examId,
+            examTitle: String(exam.title || ''),
+            questionId,
+            questionIndex: index,
+            question: q,
+            updated_at: new Date().toISOString()
+          });
+          newKeys.push(safeId);
+        });
+        nextQuestionKeys[examId] = newKeys;
+        nextSignatures[examId] = JSON.stringify({
+          id: exam.id, title: exam.title || '', date: exam.date || '',
+          maxScore: exam.maxScore || 100, questions: normalizedQuestions
+        });
+      }
+
+      // قراءة مباشرة من الخادم قبل تحديد ما يجب حذفه.
+      const existing = await getDocsFromServer(collection(db, 'questions'));
+      const staleIds = [];
+      existing.forEach(snap => {
+        if (!desired.has(snap.id)) staleIds.push(snap.id);
+      });
+
+      const writes = [];
+      let batch = writeBatch(db);
+      let operations = 0;
+      const flush = async () => {
         if (!operations) return;
-        commits.push(batch.commit());
+        writes.push(batch.commit());
         batch = writeBatch(db);
         operations = 0;
+        // تسلسل الدفعات يقلل احتمالات تجاوز حدود الكتابة أو التزامن.
+        if (writes.length >= 1) await writes.shift();
       };
-      for (const exam of examsList) {
-        if (!exam || !exam.id || !Array.isArray(exam.questions)) continue;
-        const normalizedQuestions = exam.questions.map(q => typeof normalizeQuestion === 'function' ? normalizeQuestion(q) : q).filter(q => q && q.q);
-        const signature = JSON.stringify({
-          id: exam.id, title: exam.title || '', date: exam.date || '', maxScore: exam.maxScore || 100,
-          questions: normalizedQuestions
-        });
-        if (!forceFull && signatures[String(exam.id)] === signature) continue;
-        changedExams++;
-        nextSignatures[String(exam.id)] = signature;
-        const newKeys = [];
-        for (let index = 0; index < normalizedQuestions.length; index++) {
-          const q = normalizedQuestions[index];
-          const questionId = String(q.id ?? index + 1);
-          const safeId = encodeURIComponent(String(exam.id) + '__' + questionId);
-          newKeys.push(safeId);
-          batch.set(doc(db, 'questions', safeId), {
-            examId: String(exam.id), examTitle: String(exam.title || ''), questionId, questionIndex: index,
-            question: q, updated_at: new Date().toISOString()
-          }, { merge: true });
-          operations++; changedQuestions++;
-          if (operations >= 450) commit();
-        }
-        const newKeySet = new Set(newKeys);
-        for (const oldKey of (questionKeys[String(exam.id)] || [])) {
-          if (!newKeySet.has(oldKey)) {
-            batch.delete(doc(db, 'questions', oldKey));
-            operations++;
-            if (operations >= 450) commit();
-          }
-        }
-        nextQuestionKeys[String(exam.id)] = newKeys;
-        if (!normalizedQuestions.length && operations >= 449) commit();
+
+      for (const [safeId, row] of desired) {
+        batch.set(doc(db, 'questions', safeId), row);
+        operations++;
+        if (operations >= 400) await flush();
       }
-      commit();
-      await Promise.all(commits);
+      for (const staleId of staleIds) {
+        batch.delete(doc(db, 'questions', staleId));
+        operations++;
+        if (operations >= 400) await flush();
+      }
+      if (operations) await batch.commit();
+      await Promise.all(writes);
+
+      // لا نحدّث metadata أو قوائم المفاتيح إلا بعد اكتمال كل عمليات الكتابة والحذف.
       localStorage.setItem('alshamel_cloud_exam_signatures', JSON.stringify(nextSignatures));
       localStorage.setItem('alshamel_cloud_question_keys', JSON.stringify(nextQuestionKeys));
-      return { changedExams, changedQuestions };
+      return {
+        changedExams: catalogIds.size,
+        changedQuestions: desired.size,
+        deletedQuestions: staleIds.length,
+        totalQuestions: desired.size
+      };
     }
 
     window.syncExamsToCloud = async function(options = {}) {
@@ -8342,7 +8371,7 @@ async function activateApp() {
       try {
         const jsonStr = JSON.stringify(latest);
         origSetItem('alshamel_exams_db', jsonStr);
-        const changed = await syncQuestionsCollectionIncremental(latest, options);
+        const changed = await syncQuestionsCollectionAuthoritative(latest);
         const examCatalog = latest.map(ex => ({ id: String(ex.id || ''), title: String(ex.title || ''), date: String(ex.date || ''), maxScore: Number(ex.maxScore) || 100 }));
         const questionCount = latest.reduce((total, exam) =>
           total + (Array.isArray(exam.questions) ? exam.questions.filter(q => q && (q.q || q.question)).length : 0), 0);
@@ -8351,9 +8380,10 @@ async function activateApp() {
           questionsCollection: 'questions-v2',
           examCatalog,
           questionCount,
-          updatedAt: Date.now()
+          updatedAt: Date.now(),
+          syncRevision: String(Date.now()) + '-' + String(changed.totalQuestions)
         });
-        if (!silent) alert('تمت مزامنة ' + changed.changedQuestions + ' سؤالاً جديداً/معدلاً فقط مع Firebase بنجاح.');
+        if (!silent) alert('تم اعتماد النسخة المحلية ومطابقة Firebase بنجاح. تم رفع/مطابقة ' + changed.changedQuestions + ' سؤالاً وحذف ' + changed.deletedQuestions + ' مستنداً زائداً.');
         return true;
       } catch (err) {
         console.error('فشل رفع الأسئلة للسحابة:', err);
