@@ -9221,6 +9221,70 @@ if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
       bindOwnerBtns();
       setInterval(bindOwnerBtns, 1000);
     })();
+// === مزامنة آمنة للأطباء المشتركين فور تأكيد الاشتراك ===
+(function syncForSubscribedDoctors() {
+  async function fetchCloudCatalogAndQuestions() {
+    try {
+      if (typeof db === 'undefined' || typeof auth === 'undefined' || !auth.currentUser) return;
+      if (typeof getDoc !== 'function' || typeof doc !== 'function') return;
+
+      // 1. قراءة الكتالوج الرئيسي من app_data/exams
+      const mainSnap = await getDoc(doc(db, "app_data", "exams"));
+      if (!mainSnap.exists()) return;
+      const data = mainSnap.data();
+
+      let cloudExams = [];
+      if (Array.isArray(data.exams)) {
+        cloudExams = data.exams;
+      } else if (data.examsJson) {
+        cloudExams = JSON.parse(data.examsJson);
+      } else if (data.isChunked && data.totalChunks > 0) {
+        let combined = "";
+        for (let i = 0; i < data.totalChunks; i++) {
+          const cSnap = await getDoc(doc(db, "app_data", "exams_chunk_" + i));
+          if (cSnap.exists() && cSnap.data().data) combined += cSnap.data().data;
+        }
+        if (combined) cloudExams = JSON.parse(combined);
+      }
+
+      // 2. قراءة الأسئلة المستقلة من مجموعة questions وربطها بامتحاناتها
+      if (typeof getDocs === 'function' && typeof collection === 'function' && cloudExams.length > 0) {
+        const qSnap = await getDocs(collection(db, "questions"));
+        const qByExam = {};
+        qSnap.forEach((docItem) => {
+          const qData = docItem.data();
+          const eId = qData.examId || 'general';
+          if (!qByExam[eId]) qByExam[eId] = [];
+          qByExam[eId].push({ ...qData, id: docItem.id });
+        });
+
+        cloudExams = cloudExams.map(ex => {
+          const cloudQs = qByExam[ex.id] || [];
+          const localQs = Array.isArray(ex.questions) ? ex.questions : [];
+          const mergedMap = new Map();
+          localQs.forEach(q => { if (q && q.id) mergedMap.set(String(q.id), q); });
+          cloudQs.forEach(q => { if (q && q.id) mergedMap.set(String(q.id), q); });
+          return { ...ex, questions: Array.from(mergedMap.values()) };
+        });
+      }
+
+      // 3. تحديث واجهة الطبيب فوراً
+      if (Array.isArray(cloudExams) && cloudExams.length > 0) {
+        const normalized = (typeof normalizeExamsSources === 'function') ? normalizeExamsSources(cloudExams) : cloudExams;
+        window.EXAMS_DB = normalized;
+        if (typeof EXAMS_DB !== 'undefined') EXAMS_DB = normalized;
+        try { localStorage.setItem('alshamel_exams_db', JSON.stringify(normalized)); } catch (e) {}
+        if (typeof window.renderHomeExams === 'function') window.renderHomeExams();
+      }
+    } catch (e) {
+      // في حال لم يكن الحساب مشتركاً بعد، يتجاهل الخطأ بصمت دون تعطيل التطبيق
+    }
+  }
+
+  // التشغيل بعد اكتمال المصادقة وتأكيد الاشتراك (2.5 ثانية و 6 ثوانٍ من فتح التطبيق)
+  setTimeout(fetchCloudCatalogAndQuestions, 2500);
+  setTimeout(fetchCloudCatalogAndQuestions, 6000);
+})();
 
 </script>
 </body>
