@@ -8138,7 +8138,7 @@ async function activateApp() {
     onAuthStateChanged
   } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js";
   import {
-    getFirestore, doc, getDoc, getDocs, collection, runTransaction, setDoc,
+    getFirestore, doc, getDoc, getDocs, getDocsFromServer, collection, runTransaction, setDoc,
     writeBatch, onSnapshot, Timestamp
   } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
 
@@ -8344,10 +8344,13 @@ async function activateApp() {
         origSetItem('alshamel_exams_db', jsonStr);
         const changed = await syncQuestionsCollectionIncremental(latest, options);
         const examCatalog = latest.map(ex => ({ id: String(ex.id || ''), title: String(ex.title || ''), date: String(ex.date || ''), maxScore: Number(ex.maxScore) || 100 }));
+        const questionCount = latest.reduce((total, exam) =>
+          total + (Array.isArray(exam.questions) ? exam.questions.filter(q => q && (q.q || q.question)).length : 0), 0);
         await setDoc(examsDocRef, {
           schemaVersion: 2,
           questionsCollection: 'questions-v2',
           examCatalog,
+          questionCount,
           updatedAt: Date.now()
         });
         if (!silent) alert('تمت مزامنة ' + changed.changedQuestions + ' سؤالاً جديداً/معدلاً فقط مع Firebase بنجاح.');
@@ -8429,7 +8432,7 @@ async function activateApp() {
             return;
           }
           if (meta.questionsCollection === 'questions-v2') {
-            const questionSnaps = await getDocs(collection(db, 'questions'));
+            const questionSnaps = await getDocsFromServer(collection(db, 'questions'));
             const byExam = {};
             questionSnaps.forEach(questionSnap => {
               const row = questionSnap.data() || {};
@@ -8451,7 +8454,11 @@ async function activateApp() {
               questions: (byExam[String(exam.id)] || []).sort((a, b) => a.index - b.index).map(row => row.question)
             })));
             const loadedQuestions = cloudExams.reduce((sum, exam) => sum + (Array.isArray(exam.questions) ? exam.questions.length : 0), 0);
-            // لا تستبدل بنكاً محلياً صالحاً بامتحانات فارغة إذا كانت القراءة ناقصة.
+            // لا تستبدل النسخة المحلية إذا كانت قراءة الخادم ناقصة.
+            const expectedQuestions = Number(meta.questionCount);
+            if (Number.isFinite(expectedQuestions) && expectedQuestions >= 0 && loadedQuestions !== expectedQuestions) {
+              throw new Error('قراءة الأسئلة غير مكتملة: المتوقع ' + expectedQuestions + ' سؤالاً، ووصل ' + loadedQuestions + '.');
+            }
             if (cloudExams.length && loadedQuestions > 0) {
               window.EXAMS_DB = cloudExams;
               if (typeof EXAMS_DB !== 'undefined') EXAMS_DB = cloudExams;
@@ -9221,70 +9228,8 @@ if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
       bindOwnerBtns();
       setInterval(bindOwnerBtns, 1000);
     })();
-// === مزامنة آمنة للأطباء المشتركين فور تأكيد الاشتراك ===
-(function syncForSubscribedDoctors() {
-  async function fetchCloudCatalogAndQuestions() {
-    try {
-      if (typeof db === 'undefined' || typeof auth === 'undefined' || !auth.currentUser) return;
-      if (typeof getDoc !== 'function' || typeof doc !== 'function') return;
+// تمت إزالة محاولة المزامنة الخارجية؛ المزامنة الفعلية تتم داخل وحدة Firebase بعد التحقق من الاشتراك.
 
-      // 1. قراءة الكتالوج الرئيسي من app_data/exams
-      const mainSnap = await getDoc(doc(db, "app_data", "exams"));
-      if (!mainSnap.exists()) return;
-      const data = mainSnap.data();
-
-      let cloudExams = [];
-      if (Array.isArray(data.exams)) {
-        cloudExams = data.exams;
-      } else if (data.examsJson) {
-        cloudExams = JSON.parse(data.examsJson);
-      } else if (data.isChunked && data.totalChunks > 0) {
-        let combined = "";
-        for (let i = 0; i < data.totalChunks; i++) {
-          const cSnap = await getDoc(doc(db, "app_data", "exams_chunk_" + i));
-          if (cSnap.exists() && cSnap.data().data) combined += cSnap.data().data;
-        }
-        if (combined) cloudExams = JSON.parse(combined);
-      }
-
-      // 2. قراءة الأسئلة المستقلة من مجموعة questions وربطها بامتحاناتها
-      if (typeof getDocs === 'function' && typeof collection === 'function' && cloudExams.length > 0) {
-        const qSnap = await getDocs(collection(db, "questions"));
-        const qByExam = {};
-        qSnap.forEach((docItem) => {
-          const qData = docItem.data();
-          const eId = qData.examId || 'general';
-          if (!qByExam[eId]) qByExam[eId] = [];
-          qByExam[eId].push({ ...qData, id: docItem.id });
-        });
-
-        cloudExams = cloudExams.map(ex => {
-          const cloudQs = qByExam[ex.id] || [];
-          const localQs = Array.isArray(ex.questions) ? ex.questions : [];
-          const mergedMap = new Map();
-          localQs.forEach(q => { if (q && q.id) mergedMap.set(String(q.id), q); });
-          cloudQs.forEach(q => { if (q && q.id) mergedMap.set(String(q.id), q); });
-          return { ...ex, questions: Array.from(mergedMap.values()) };
-        });
-      }
-
-      // 3. تحديث واجهة الطبيب فوراً
-      if (Array.isArray(cloudExams) && cloudExams.length > 0) {
-        const normalized = (typeof normalizeExamsSources === 'function') ? normalizeExamsSources(cloudExams) : cloudExams;
-        window.EXAMS_DB = normalized;
-        if (typeof EXAMS_DB !== 'undefined') EXAMS_DB = normalized;
-        try { localStorage.setItem('alshamel_exams_db', JSON.stringify(normalized)); } catch (e) {}
-        if (typeof window.renderHomeExams === 'function') window.renderHomeExams();
-      }
-    } catch (e) {
-      // في حال لم يكن الحساب مشتركاً بعد، يتجاهل الخطأ بصمت دون تعطيل التطبيق
-    }
-  }
-
-  // التشغيل بعد اكتمال المصادقة وتأكيد الاشتراك (2.5 ثانية و 6 ثوانٍ من فتح التطبيق)
-  setTimeout(fetchCloudCatalogAndQuestions, 2500);
-  setTimeout(fetchCloudCatalogAndQuestions, 6000);
-})();
 
 </script>
 </body>
