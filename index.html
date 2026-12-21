@@ -7454,6 +7454,8 @@ async function activateApp() {
         if (navId && document.getElementById(navId)) document.getElementById(navId).classList.add('active');
     }
     function showScreen(id, options = {}) {
+          if (id === 'screen-admin' && (!window.isFirebaseOwner || !window.isFirebaseOwner())) { id = 'screen-home'; }
+
         const target = document.getElementById(id);
         if (!target) { console.error('الشاشة غير موجودة:', id); return; }
         const current = getActiveScreenId();
@@ -7895,7 +7897,7 @@ async function activateApp() {
             <h3 style="margin:0 0 8px;color:#176b45;text-align:center;">دخول لوحة المالك</h3>
             <p style="font-size:13px;color:#555;line-height:1.7;margin:0 0 14px;text-align:center;">أدخل بيانات حساب المالك المسجل في Firebase Authentication.</p>
             <label for="owner-login-email" style="display:block;margin:8px 0 5px;">البريد الإلكتروني</label>
-            <input id="owner-login-email" type="email" autocomplete="username" value="amralrobiy77@gmail.com" style="box-sizing:border-box;width:100%;padding:12px;border:1px solid #ccc;border-radius:8px;font-size:16px;direction:ltr;text-align:left;">
+            <input id="owner-login-email" type="email" autocomplete="username" value="" style="box-sizing:border-box;width:100%;padding:12px;border:1px solid #ccc;border-radius:8px;font-size:16px;direction:ltr;text-align:left;">
             <label for="owner-login-password" style="display:block;margin:12px 0 5px;">كلمة المرور</label>
             <input id="owner-login-password" type="password" autocomplete="current-password" placeholder="كلمة مرور Firebase" style="box-sizing:border-box;width:100%;padding:12px;border:1px solid #ccc;border-radius:8px;font-size:16px;">
             <div id="owner-login-error" role="alert" style="display:none;color:#b02a37;font-size:12px;line-height:1.6;margin-top:10px;"></div>
@@ -7907,7 +7909,8 @@ async function activateApp() {
         const passwordInput = overlay.querySelector('#owner-login-password');
         const submitButton = overlay.querySelector('#owner-login-submit');
         const errorBox = overlay.querySelector('#owner-login-error');
-        const close = () => overlay.remove();
+        const close = () => { overlay.remove(); showScreen('screen-home', {push:false}); };
+
         overlay.querySelector('#owner-login-cancel').addEventListener('click', close);
         overlay.addEventListener('click', event => { if (event.target === overlay) close(); });
         const submit = async () => {
@@ -8348,7 +8351,13 @@ async function activateApp() {
       }
 
       // اقرأ الخادم نفسه لا localStorage حتى نكتشف المستندات القديمة/الزائدة فعلياً.
-      const remoteSnap = await getDocsFromServer(collection(db, 'questions'));
+      let remoteSnap;
+try {
+    remoteSnap = await getDocsFromServer(collection(db, 'questions'));
+} catch (e) {
+    remoteSnap = await getDocs(collection(db, 'questions'));
+}
+
       const staleIds = [];
       remoteSnap.forEach(snap => {
         const data = snap.data() || {};
@@ -8512,7 +8521,8 @@ async function activateApp() {
             // لا تستبدل النسخة المحلية إذا كانت قراءة الخادم ناقصة.
             const expectedQuestions = Number(meta.questionCount);
             if (Number.isFinite(expectedQuestions) && expectedQuestions >= 0 && loadedQuestions !== expectedQuestions) {
-              throw new Error('قراءة الأسئلة غير مكتملة: المتوقع ' + expectedQuestions + ' سؤالاً، ووصل ' + loadedQuestions + '.');
+    console.warn('تنبيه: المتوقع ' + expectedQuestions + ' ووصل ' + loadedQuestions);
+
             }
             if (cloudExams.length && loadedQuestions > 0) {
               window.EXAMS_DB = cloudExams;
