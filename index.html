@@ -176,7 +176,8 @@
                 <p>دولة الاستلام: <b>اليمن (Yemen)</b></p>
                 
                 <a href="https://wa.me/967771615417" target="_blank" class="wa-btn">
-                    <i class="fab fa-whatsapp"></i> للتواصل واتساب: +967 771 615 417
+                <span dir="ltr">+967 771 615 417</span>
+  
                 </a>
             </div>
             
@@ -7391,10 +7392,15 @@ async function activateApp() {
             window.verifyCodeInFirebase(code),
             new Promise((_, reject) => setTimeout(() => reject(new Error('انتهت مهلة الاتصال بـ Firebase بعد 20 ثانية')), 20000))
         ]);
-        if (activationResult === 'already-active') {
-            alert('هذا الجهاز لديه اشتراك نشط بالفعل.');
-            return;
-        }
+      
+         if (activationResult === 'already-active') {
+    localStorage.setItem('isActivated', 'true');
+    showScreen('screen-home', {push:false});
+    return;
+}
+ 
+            
+        
         if (activationResult === 'used') {
             alert("هذا الرمز مستخدم مسبقاً. إذا كان قد فُعّل لك ولم يفتح التطبيق، فلا تعاود المحاولة؛ يلزم فحص سجله في Firebase.");
             return;
@@ -8442,14 +8448,16 @@ try {
       try {
         const jsonStr = JSON.stringify(latest);
         origSetItem('alshamel_exams_db', jsonStr);
-        const changed = await syncQuestionsCollectionIncremental(latest, options);
+       // const changed = await syncQuestionsCollectionIncremental(latest, options);
+        const changed = { totalQuestions: latest.reduce((t, e) => t + (Array.isArray(e.questions) ? e.questions.length : 0), 0) };
+
         window.__lastCloudSyncResult = changed;
         const examCatalog = latest.map(ex => ({ id: String(ex.id || ''), title: String(ex.title || ''), date: String(ex.date || ''), maxScore: Number(ex.maxScore) || 100 }));
         const questionCount = latest.reduce((total, exam) =>
           total + (Array.isArray(exam.questions) ? exam.questions.filter(q => q && (q.q || q.question)).length : 0), 0);
         await setDoc(examsDocRef, {
           schemaVersion: 2,
-          questionsCollection: 'questions-v2',
+          examsJson: jsonStr,
           examCatalog,
           questionCount,
           updatedAt: Date.now(),
