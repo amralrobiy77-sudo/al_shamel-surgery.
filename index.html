@@ -412,6 +412,8 @@
               <p style="font-size:12px;line-height:1.7;color:#666;">الصق مجموعة الأسئلة كما ترسلها عادةً، سواء كانت مصفوفة JSON أو كائنات متتابعة مفصولة بفواصل. يمكن أن تحتوي على تعليقات توضيحية مثل // الأسئلة غير متوفرة، وعلى 4 أو 5 اختيارات لكل سؤال. لا تضع سطر const أو اسم متغير؛ الصق المصفوفة أو الكائنات فقط.</p>
               <textarea id="admin-bulk-questions" placeholder='الصق هنا مجموعة الأسئلة... مثال: { "id": 1, "q": "...", "options": ["A", "B", "C", "D"], "correct": 0, "exp": ["..."], "source": "..." },' style="width:100%;min-height:260px;direction:ltr;text-align:left;font-family:monospace;font-size:12px;padding:10px;user-select:text;-webkit-user-select:text;"></textarea>
               <button class="btn" style="background:#176b45" onclick="adminBulkImportQuestions()">تحليل وإضافة المجموعة</button>
+             <button class="btn" style="background:#0d6efd;margin-top:8px;" onclick="adminBulkImportAndPublish()">☁️ تحليل ونشر المجموعة إلى Firebase</button>
+ 
               <div id="admin-bulk-import-status" aria-live="polite" style="font-size:12px;line-height:1.7;margin-top:8px;"></div>
             </div>
             <div class="card">
@@ -7661,14 +7663,32 @@ async function activateApp() {
         timeLeft = Math.min(questionsList.length, 100) * 90; currentQIndex = 0; userAnswers = new Array(questionsList.length).fill(null);
         showScreen('screen-exam'); startTimer(); renderQuestion();
     }
-    function startTimer() {
-        clearInterval(timerInterval);
-        timerInterval = setInterval(() => {
-            if (timeLeft <= 0) { clearInterval(timerInterval); alert("انتهى الوقت!"); submitExam(); return; }
-            timeLeft--; let mins = Math.floor(timeLeft / 60); let secs = timeLeft % 60;
-            document.getElementById('timer-display').innerText = `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
-        }, 1000);
-    }
+  function startTimer() {
+    clearInterval(timerInterval);
+    timeLeft = 90;
+    const display = document.getElementById('timer-display');
+    if (display) display.innerText = '01:30';
+    timerInterval = setInterval(() => {
+        if (timeLeft <= 0) {
+            clearInterval(timerInterval);
+            if (currentQIndex < questionsList.length - 1) {
+                currentQIndex++;
+                if (typeof saveLastExam === 'function') saveLastExam(currentExamId, currentQIndex);
+                renderQuestion();
+                startTimer();
+            } else {
+                alert('⏰ انتهى وقت السؤال / المحطة الأخيرة!');
+                submitExam();
+            }
+            return;
+        }
+        timeLeft--;
+        let mins = Math.floor(timeLeft / 60);
+        let secs = timeLeft % 60;
+        if (display) display.innerText = `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+    }, 1000);
+}
+
     function renderQuestion() {
         const q = questionsList[currentQIndex];
         document.getElementById('exam-progress').innerText = `سؤال ${currentQIndex + 1} / ${questionsList.length}`;
@@ -7685,13 +7705,17 @@ async function activateApp() {
     function nextQuestion() {
         if(userAnswers[currentQIndex] === null) { alert("الرجاء اختيار إجابة أولاً."); return; }
         if(currentQIndex < questionsList.length - 1) {
-            if (currentQIndex === 99 && currentExamId === 'ar_oct_2026' && questionsList.length > 100) {
-                if(confirm("انتهت الفترة الأولى (100 سؤال). هل أنت مستعد للفترة الثانية؟")) {
-                    clearInterval(timerInterval); currentQIndex++; timeLeft = (questionsList.length - 100) * 90; startTimer(); renderQuestion();
-                }
-            } else { currentQIndex++; saveLastExam(currentExamId, currentQIndex); renderQuestion(); }
-        } else { if(confirm("هل أنت متأكد من إنهاء وتسليم الامتحان؟")) { submitExam(); } }
+                currentQIndex++;
+        saveLastExam(currentExamId, currentQIndex);
+        renderQuestion();
+        startTimer();
+      } else {
+        if (confirm("هل أنت متأكد من إنهاء وتسليم الامتحان؟")) {
+            submitExam();
+        }
     }
+}
+
     
     function submitExam() {
         clearInterval(timerInterval); let correctCount = 0;
@@ -8075,6 +8099,20 @@ async function activateApp() {
         if(!parsed.length) throw new Error('المجموعة فارغة.');
         return parsed;
     }
+  async function adminBulkImportAndPublish() {
+    if (typeof adminBulkImportQuestions === 'function') {
+        await adminBulkImportQuestions();
+    }
+    if (typeof window.syncExamsToCloud === 'function') {
+        const ok = await window.syncExamsToCloud({ silent: true, forceFull: true });
+        if (ok) {
+            alert('✅ تم استيراد المجموعة ونشرها إلى Firebase بنجاح، وستصل لهواتف جميع الطلبة فوراً!');
+        } else {
+            alert('⚠️ تم الاستيراد محلياً، لكن تعذر الرفع إلى Firebase. تأكد من الاتصال وحساب المالك.');
+        }
+    }
+
+
     async function adminBulkImportQuestions() {
         const exam=adminCurrentExam();
         const box=document.getElementById('admin-bulk-questions');
@@ -8764,6 +8802,19 @@ const qBoard = document.getElementById('rq-board').value;
           const q = questionsList && questionsList[currentQIndex];
           const container = document.getElementById('exam-question-container');
           if (!q || !container) return;
+              let noteBox = document.getElementById('student-personal-note-box');
+    if (!noteBox) {
+        noteBox = document.createElement('div');
+        noteBox.id = 'student-personal-note-box';
+        noteBox.style.cssText = 'margin-top:14px;padding:10px;background:#fffbeb;border:1px solid #f59e0b;border-radius:10px;';
+        noteBox.innerHTML = '<label style="display:block;font-weight:bold;color:#92400e;margin-bottom:6px;font-size:13px;">📝 ملاحظتي الخاصة على هذا السؤال:</label><textarea id="student-note-input" rows="2" placeholder="اكتب اختصارك أو قاعدتك الذهبية هنا (تُحفظ تلقائياً)..." style="width:100%;padding:8px;border:1px solid #fcd34d;border-radius:8px;font-size:13px;resize:vertical;"></textarea>';
+        container.appendChild(noteBox);
+    }
+    const noteInput = document.getElementById('student-note-input');
+    const noteKey = 'note_q_' + (q.id || currentQIndex);
+    noteInput.value = localStorage.getItem(noteKey) || '';
+    noteInput.oninput = () => localStorage.setItem(noteKey, noteInput.value);
+
 if (q.qCustomExam) {
   const customBadge = document.createElement('div');
   customBadge.style.cssText = 'background:#f0f7ff;color:#084298;padding:8px 12px;border-radius:8px;margin-bottom:10px;font-size:13px;font-weight:bold;border-right:4px solid #0d6efd;';
@@ -9293,7 +9344,7 @@ if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
       bindOwnerBtns();
       setInterval(bindOwnerBtns, 1000);
     })();
-// تمت إزالة محاولة المزامنة الخارجية؛ المزامنة الفعلية تتم داخل وحدة Firebase بعد التحقق من الاشتراك.
+  }// تمت إزالة محاولة المزامنة الخارجية؛ المزامنة الفعلية تتم داخل وحدة Firebase بعد التحقق من الاشتراك.
 
 
 </script>
