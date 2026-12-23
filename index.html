@@ -176,7 +176,8 @@
                 <p>دولة الاستلام: <b>اليمن (Yemen)</b></p>
                 
                 <a href="https://wa.me/967771615417" target="_blank" class="wa-btn">
-                <span dir="ltr">+967 771 615 417</span>
+               <a href="https://wa.me" target="_blank" style="text-decoration:none;color:inherit;display:block;"><i class="fab fa-whatsapp"></i> للتواصل عبر الواتس: <span dir="ltr">+967 771 615 417</span></a>
+ 
   
                 </a>
             </div>
@@ -7395,7 +7396,7 @@ async function activateApp() {
       
          if (activationResult === 'already-active') {
     localStorage.setItem('isActivated', 'true');
-    showScreen('screen-home', {push:false});
+    setupApp();
     return;
 }
  
@@ -7427,7 +7428,7 @@ async function activateApp() {
     } finally {
         if (btn) { btn.innerText = originalText; btn.disabled = false; }
     }
-}
+
 
     async function logout() {
         if (!confirm("هل أنت متأكد من تسجيل الخروج؟")) return;
