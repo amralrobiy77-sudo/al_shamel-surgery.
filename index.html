@@ -184,7 +184,7 @@
             
             <input type="text" id="user-name" placeholder="اكتب اسمك الثلاثي (سيظهر كعلامة مائية)">
             <input type="password" id="activation-code" placeholder="أدخل كود التفعيل">
-            <button class="btn" onclick="activateApp()">دخول التطبيق</button>
+            <button id="activate-app-btn" type="button" class="btn">دخول التطبيق</button>
             
             <p style="text-align: center; font-size: 10px; color: #999; margin-top: 15px; line-height: 1.5;">
                 بالضغط على "دخول التطبيق"، أنت توافق على شروط الاستخدام.<br>
@@ -7428,7 +7428,21 @@ async function activateApp() {
     } finally {
         if (btn) { btn.innerText = originalText; btn.disabled = false; }
     }
+}
 
+window.activateApp = activateApp;
+function bindActivationButton() {
+    const activationButton = document.getElementById('activate-app-btn');
+    if (activationButton && activationButton.dataset.bound !== '1') {
+        activationButton.dataset.bound = '1';
+        activationButton.addEventListener('click', function (event) {
+            event.preventDefault();
+            window.activateApp();
+        });
+    }
+}
+bindActivationButton();
+document.addEventListener('DOMContentLoaded', bindActivationButton);
 
     async function logout() {
         if (!confirm("هل أنت متأكد من تسجيل الخروج؟")) return;
@@ -7436,7 +7450,7 @@ async function activateApp() {
             if (window.firebaseReady) await window.firebaseReady;
             if (typeof window.signOutOwnerToAnonymous === 'function') await window.signOutOwnerToAnonymous();
         } catch (error) { console.warn('تعذر إنهاء جلسة المالك:', error); }
-        localStorage.clear();
+        ['isActivated','userName','savedName','activationDate'].forEach(key => localStorage.removeItem(key));
         location.reload();
     }
     function setupWatermark(name) {
@@ -9293,67 +9307,7 @@ if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
           } catch (e) {}
   }})();
 
-    // === تفعيل زر لوحة المالك (خاص) وضمان فتحها بسلاسة ===
-    (function fixOwnerAdminButton() {
-      function bindOwnerBtns() {
-        document.querySelectorAll('button, a, div').forEach(el => {
-          if (el.children.length === 0 && /لوحة المالك/.test(el.textContent || '')) {
-            el.style.display = '';
-            el.style.pointerEvents = 'auto';
-            el.onclick = function(e) {
-              e.preventDefault();
-              e.stopPropagation();
-              localStorage.setItem('isActivated', 'true');
-              if (typeof window.promptAdmin === 'function') {
-                window.promptAdmin();
-              } else if (typeof window.showScreen === 'function') {
-                window.showScreen('screen-admin');
-              }
-              const adm = document.getElementById('screen-admin');
-              if (adm) {
-                document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
-                adm.classList.add('active');
-                adm.style.display = 'block';
-              }
-              if (typeof window.renderAdminPanel === 'function') window.renderAdminPanel();
-            };
-          }
-        });
-      }
-      bindOwnerBtns();
-      setInterval(bindOwnerBtns, 1000);
-    })();
-    // === تفعيل زر لوحة المالك (خاص) مع أيقونة القفل ===
-    (function fixOwnerAdminButton() {
-      function bindOwnerBtns() {
-        document.querySelectorAll('button, a, [onclick]').forEach(el => {
-          if (/لوحة المالك/.test(el.textContent || '')) {
-            el.style.display = '';
-            el.style.pointerEvents = 'auto';
-            el.onclick = function(e) {
-              e.preventDefault();
-              e.stopPropagation();
-              localStorage.setItem('isActivated', 'true');
-              if (typeof window.promptAdmin === 'function') {
-                window.promptAdmin();
-              } else if (typeof window.showScreen === 'function') {
-                window.showScreen('screen-admin');
-              }
-              const adm = document.getElementById('screen-admin');
-              if (adm) {
-                document.querySelectorAll('.screen').forEach(s => { s.classList.remove('active'); s.style.display = 'none'; });
-                adm.classList.add('active');
-                adm.style.display = 'block';
-              }
-              if (typeof window.renderAdminPanel === 'function') window.renderAdminPanel();
-            };
-          }
-        });
-      }
-      bindOwnerBtns();
-      setInterval(bindOwnerBtns, 1000);
-    })();
-  // تمت إزالة محاولة المزامنة الخارجية؛ المزامنة الفعلية تتم داخل وحدة Firebase بعد التحقق من الاشتراك.
+// تمت إزالة محاولة المزامنة الخارجية؛ المزامنة الفعلية تتم داخل وحدة Firebase بعد التحقق من الاشتراك.
   }
   }
 </script>
