@@ -8230,7 +8230,7 @@ document.addEventListener('DOMContentLoaded', bindActivationButton);
         const file=document.getElementById('admin-import-file').files[0]; if(!file){alert('اختر ملف JSON أولاً.');return;}
         const reader=new FileReader(); reader.onload=()=>{try{const data=JSON.parse(reader.result);if(!Array.isArray(data)||!data.every(e=>e&&e.id&&Array.isArray(e.questions))){throw new Error('بنية ملف الامتحانات غير صحيحة.');}if(!confirm('سيتم استبدال قاعدة الامتحانات المحلية الحالية. هل صدّرت نسخة احتياطية؟'))return;EXAMS_DB=data;saveLocalExamEdits();renderAdminPanel();alert('تم استيراد البيانات محلياً.');}catch(err){alert('تعذر الاستيراد: '+err.message);}}; reader.readAsText(file);
     }
-
+  }
           </script>
  <script type="module">
   import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
@@ -9309,7 +9309,7 @@ if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
 
 // تمت إزالة محاولة المزامنة الخارجية؛ المزامنة الفعلية تتم داخل وحدة Firebase بعد التحقق من الاشتراك.
   
-  }
+  
 </script>
 </body>
 </html>
