@@ -7428,8 +7428,8 @@ async function activateApp() {
     } finally {
         if (btn) { btn.innerText = originalText; btn.disabled = false; }
     }
-}
 
+  }
 window.activateApp = activateApp;
 function bindActivationButton() {
     const activationButton = document.getElementById('activate-app-btn');
@@ -9308,7 +9308,7 @@ if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
   }})();
 
 // تمت إزالة محاولة المزامنة الخارجية؛ المزامنة الفعلية تتم داخل وحدة Firebase بعد التحقق من الاشتراك.
-  }
+  
   }
 </script>
 </body>
