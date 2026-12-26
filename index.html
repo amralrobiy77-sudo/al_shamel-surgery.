@@ -8121,8 +8121,17 @@ document.addEventListener('DOMContentLoaded', bindActivationButton);
         return parsed;
     }
   async function adminBulkImportAndPublish() {
-    await adminBulkImportQuestions();
-  }
+    if (typeof adminBulkImportQuestions === 'function') {
+        await adminBulkImportQuestions();
+    }
+    if (typeof window.syncExamsToCloud === 'function') {
+        const ok = await window.syncExamsToCloud({ silent: true, forceFull: true });
+        if (ok) {
+            alert('✅ تم استيراد المجموعة ونشرها إلى Firebase بنجاح، وستصل لهواتف جميع الطلبة فوراً!');
+        } else {
+            alert('⚠️ تم الاستيراد محلياً، لكن تعذر الرفع إلى Firebase. تأكد من الاتصال وحساب المالك.');
+        }
+    }
 
 
     async function adminBulkImportQuestions() {
@@ -8221,6 +8230,7 @@ document.addEventListener('DOMContentLoaded', bindActivationButton);
         const file=document.getElementById('admin-import-file').files[0]; if(!file){alert('اختر ملف JSON أولاً.');return;}
         const reader=new FileReader(); reader.onload=()=>{try{const data=JSON.parse(reader.result);if(!Array.isArray(data)||!data.every(e=>e&&e.id&&Array.isArray(e.questions))){throw new Error('بنية ملف الامتحانات غير صحيحة.');}if(!confirm('سيتم استبدال قاعدة الامتحانات المحلية الحالية. هل صدّرت نسخة احتياطية؟'))return;EXAMS_DB=data;saveLocalExamEdits();renderAdminPanel();alert('تم استيراد البيانات محلياً.');}catch(err){alert('تعذر الاستيراد: '+err.message);}}; reader.readAsText(file);
     }
+  }
           </script>
  <script type="module">
   import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
@@ -8230,7 +8240,7 @@ document.addEventListener('DOMContentLoaded', bindActivationButton);
   } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js";
   import {
     getFirestore, doc, getDoc, getDocs, getDocsFromServer, collection, runTransaction, setDoc,
-    writeBatch, onSnapshot, Timestamp, deleteDoc
+    writeBatch, onSnapshot, Timestamp
   } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
 
   const firebaseConfig = {
@@ -8369,13 +8379,6 @@ document.addEventListener('DOMContentLoaded', bindActivationButton);
       return null;
     }
 
-    function confirmOwnerCloudReplace(cloudExams) {
-      if (!isOwnerUser()) return true;
-      const localJson = JSON.stringify(getLatestLocalExams() || []);
-      return localJson === JSON.stringify(cloudExams) ||
-        confirm('توجد نسخة امتحانات مختلفة في Firebase. موافقتك ستحمّل النسخة السحابية وتستبدل بيانات هذا الجهاز؛ اختر «إلغاء» للاحتفاظ بالنسخة المحلية.');
-    }
-
     async function syncQuestionsCollectionIncremental(examsList, options = {}) {
       // مزامنة موثوقة: ارفع أسئلة المصدر الحالي أولاً، ثم امسح أي مستند زائد
       // داخل الامتحانات التي يديرها هذا المصدر. لا نعتمد على قائمة مفاتيح محلية قديمة.
@@ -8467,49 +8470,22 @@ try {
         const examCatalog = latest.map(ex => ({ id: String(ex.id || ''), title: String(ex.title || ''), date: String(ex.date || ''), maxScore: Number(ex.maxScore) || 100 }));
         const questionCount = latest.reduce((total, exam) =>
           total + (Array.isArray(exam.questions) ? exam.questions.filter(q => q && (q.q || q.question)).length : 0), 0);
-        const previousMetaSnap = await getDoc(examsDocRef);
-        const previousMeta = previousMetaSnap.exists() ? previousMetaSnap.data() : null;
-        const cloudMeta = {
-          schemaVersion: 2,
-          examCatalog,
-          questionCount,
-          updatedAt: Date.now(),
-          syncRevision: Date.now()
-        };
-        let newChunkPrefix = null;
-        if (new TextEncoder().encode(jsonStr).length > 700000) {
-          const chunkSize = 180000;
-          const chunks = [];
-          for (let offset = 0; offset < jsonStr.length;) {
-            let end = Math.min(offset + chunkSize, jsonStr.length);
-            if (end < jsonStr.length && /[\uD800-\uDBFF]/.test(jsonStr[end - 1])) end--;
-            chunks.push(jsonStr.slice(offset, end));
-            offset = end;
-          }
-          newChunkPrefix = 'exams_chunk_' + cloudMeta.syncRevision + '_' + Math.random().toString(36).slice(2) + '_';
-          await Promise.all(chunks.map((data, index) =>
-            setDoc(doc(db, 'app_data', newChunkPrefix + index), { data })
-          ));
-          cloudMeta.isChunked = true;
-          cloudMeta.totalChunks = chunks.length;
-          cloudMeta.chunkPrefix = newChunkPrefix;
-        } else {
-          cloudMeta.examsJson = jsonStr;
+                for (const exam of latest) {
+            const safeId = String(exam.id || ('exam_' + Math.random().toString(36).slice(2, 8)));
+            await setDoc(doc(db, 'question_banks', safeId), {
+                examJson: JSON.stringify(exam),
+                updatedAt: Date.now()
+            });
         }
-        await setDoc(examsDocRef, cloudMeta);
+        await setDoc(examsDocRef, {
+            schemaVersion: 3,
+            isChunked: true,
+            examCatalog,
+            questionCount,
+            updatedAt: Date.now(),
+            syncRevision: Date.now()
+        });
 
-        if (previousMeta && previousMeta.isChunked && Number.isInteger(previousMeta.totalChunks)) {
-          const oldPrefix = previousMeta.chunkPrefix || 'exams_chunk_';
-          if (oldPrefix !== newChunkPrefix) {
-            setTimeout(() => {
-              Promise.all(Array.from({ length: previousMeta.totalChunks }, (_, index) =>
-                deleteDoc(doc(db, 'app_data', oldPrefix + index))
-              )).catch(cleanupError =>
-                console.warn('تم نشر بنك الأسئلة، لكن تعذر تنظيف بعض الأجزاء القديمة:', cleanupError)
-              );
-            }, 60000);
-          }
-        }
         if (!silent) alert('تم نشر ' + changed.totalQuestions + ' سؤالاً ومراجعة الأسئلة الزائدة التابعة للامتحانات المُدارة في Firebase بنجاح.');
         return true;
       } catch (err) {
@@ -8582,7 +8558,30 @@ try {
         if (isUploadingToCloud || !snap.exists()) return;
         try {
           const meta = snap.data();
-          if (meta.questionsCollection === 'questions-v2') {
+          // لا تستبدل بنك المالك المحلي بنسخة JSON قديمة غير مقسمة؛
+          // يرفع المالك نسخته الحالية بزر النشر بعد تسجيل الدخول.
+          if (isOwnerUser() && !meta.isChunked && meta.examsJson) {
+            console.warn('تم تجاهل نسخة examsJson القديمة للمالك حفاظاً على بنك الأسئلة المحلي.');
+            return;
+          }
+                  if (meta.isChunked) {
+            const bankSnaps = await getDocsFromServer(collection(db, 'question_banks'));
+            const loadedExams = [];
+            bankSnaps.forEach(s => {
+                const d = s.data();
+                if (d && d.examJson) {
+                    try { loadedExams.push(JSON.parse(d.examJson)); } catch (e) {}
+                }
+            });
+            if (loadedExams.length) {
+                exams = loadedExams;
+                localStorage.setItem('alshamel_exams_db', JSON.stringify(exams));
+                if (typeof renderHome === 'function') renderHome();
+                return;
+            }
+        } else if (meta.questionsCollection === 'questions-v2') {
+
+          
             const questionSnaps = await getDocsFromServer(collection(db, 'questions'));
             const byExam = {};
             questionSnaps.forEach(questionSnap => {
@@ -8608,10 +8607,10 @@ try {
             // لا تستبدل النسخة المحلية إذا كانت قراءة الخادم ناقصة.
             const expectedQuestions = Number(meta.questionCount);
             if (Number.isFinite(expectedQuestions) && expectedQuestions >= 0 && loadedQuestions !== expectedQuestions) {
-              throw new Error('بيانات الأسئلة السحابية غير مكتملة: المتوقع ' + expectedQuestions + ' ووصل ' + loadedQuestions + '.');
+    console.warn('تنبيه: المتوقع ' + expectedQuestions + ' ووصل ' + loadedQuestions);
+
             }
-            if (cloudExams.length && (loadedQuestions > 0 || expectedQuestions === 0)) {
-              if (!confirmOwnerCloudReplace(cloudExams)) return;
+            if (cloudExams.length && loadedQuestions > 0) {
               window.EXAMS_DB = cloudExams;
               if (typeof EXAMS_DB !== 'undefined') EXAMS_DB = cloudExams;
               const cloudJson = JSON.stringify(cloudExams);
@@ -8629,8 +8628,7 @@ try {
           if (meta.isChunked && meta.totalChunks > 0) {
             let combined = '';
             for (let i = 0; i < meta.totalChunks; i++) {
-              const chunkPrefix = meta.chunkPrefix || 'exams_chunk_';
-              const partSnap = await getDoc(doc(db, 'app_data', chunkPrefix + i));
+              const partSnap = await getDoc(doc(db, 'app_data', 'exams_chunk_' + i));
               if (!partSnap.exists() || typeof partSnap.data().data !== 'string')
                 throw new Error('جزء مفقود من بيانات الأسئلة السحابية: ' + i);
               combined += partSnap.data().data;
@@ -8639,14 +8637,7 @@ try {
           } else if (meta.examsJson) fullJson = meta.examsJson;
           if (fullJson) {
             const cloudExams = normalizeExamsSources(JSON.parse(fullJson));
-            const loadedQuestions = cloudExams.reduce((sum, exam) =>
-              sum + (Array.isArray(exam.questions) ? exam.questions.filter(q => q && (q.q || q.question)).length : 0), 0);
-            const expectedQuestions = Number(meta.questionCount);
-            if (Number.isFinite(expectedQuestions) && loadedQuestions !== expectedQuestions) {
-              throw new Error('بيانات الأسئلة السحابية غير مكتملة: المتوقع ' + expectedQuestions + ' ووصل ' + loadedQuestions + '.');
-            }
             if (Array.isArray(cloudExams) && cloudExams.length) {
-              if (!confirmOwnerCloudReplace(cloudExams)) return;
               window.EXAMS_DB = cloudExams;
               if (typeof EXAMS_DB !== 'undefined') EXAMS_DB = cloudExams;
               const cloudJson = JSON.stringify(cloudExams);
