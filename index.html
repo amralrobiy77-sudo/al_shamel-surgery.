@@ -196,7 +196,12 @@
         <div id="screen-home" class="screen">
             <div class="welcome-text" id="welcome-msg">المرجع الشامل في الكلى الباطني والمسالك الجراحي والجراحة العامة وفروعها بورد عربي ويمني</div>
             <div style="font-size: 14px; font-weight: bold; color: var(--primary); margin-bottom: 15px;" id="user-welcome-sub">مرحباً بك دكتور</div>
-            
+            <div id="install-pwa-banner" style="margin:10px auto 15px auto;max-width:420px;text-align:center;">
+    <button id="install-pwa-btn" onclick="triggerPwaInstall()" style="background:linear-gradient(135deg,#0f766e,#115e59);color:#fff;border:none;padding:10px 18px;border-radius:12px;font-weight:bold;font-size:14px;cursor:pointer;box-shadow:0 3px 8px rgba(0,0,0,0.15);width:100%;">
+        📲 تثبيت التطبيق على شاشة الهاتف (أندرويد / آيفون / آيباد)
+    </button>
+</div>
+
             <div class="card" style="background: #e8f4f8; border-color: #bce8f1;">
                 <div style="display: flex; justify-content: space-between; align-items: center;">
                     <div>
@@ -8124,14 +8129,43 @@ document.addEventListener('DOMContentLoaded', bindActivationButton);
     if (typeof adminBulkImportQuestions === 'function') {
         await adminBulkImportQuestions();
     }
-    if (typeof window.syncExamsToCloud === 'function') {
-        const ok = await window.syncExamsToCloud({ silent: true, forceFull: true });
-        if (ok) {
-            alert('✅ تم استيراد المجموعة ونشرها إلى Firebase بنجاح، وستصل لهواتف جميع الطلبة فوراً!');
-        } else {
-            alert('⚠️ تم الاستيراد محلياً، لكن تعذر الرفع إلى Firebase. تأكد من الاتصال وحساب المالك.');
+    window.adminBulkImportAndPublish = async function() {
+    try {
+        if (typeof adminBulkImportQuestions !== 'function') {
+            alert('❌ تعذر العثور على دالة تحليل الأسئلة (adminBulkImportQuestions).');
+            return;
         }
+        const beforeCount = Array.isArray(exams)
+            ? exams.reduce((sum, e) => sum + (Array.isArray(e.questions) ? e.questions.length : 0), 0)
+            : 0;
+
+        await adminBulkImportQuestions();
+
+        const afterCount = Array.isArray(exams)
+            ? exams.reduce((sum, e) => sum + (Array.isArray(e.questions) ? e.questions.length : 0), 0)
+            : 0;
+
+        if (afterCount <= beforeCount) {
+            alert('⚠️ لم يتم استيراد أي سؤال جديد!\nالسبب المحتمل: مربع النص فارغ، أو صيغة الأسئلة غير مطابقة للقالب، أو لم يتم اختيار القسم.');
+            return;
+        }
+
+        if (typeof window.syncExamsToCloud !== 'function') {
+            alert('⚠️ تم استيراد (' + (afterCount - beforeCount) + ') سؤال محلياً، لكن دالة الرفع إلى Firebase غير جاهزة.\nالسبب: تأكد من اتصالك بالإنترنت وإعادة تحميل الصفحة.');
+            return;
+        }
+
+        const ok = await window.syncExamsToCloud({ silent: false, forceFull: true });
+        if (ok === true) {
+            alert('✅ تم استيراد (' + (afterCount - beforeCount) + ') سؤال ونشرها إلى Firebase بنجاح!\nستصل لهواتف جميع الطلبة المشتركين فوراً.');
+        } else {
+            alert('❌ تم حفظ الأسئلة في هاتفك محلياً، لكن فشل رفعها إلى Firebase!\nالأسباب المحتملة:\n1. انتهاء جلسة المالك (أعد تسجيل الدخول كمالك).\n2. ضعف أو انقطاع الإنترنت / حجب سيرفر Firebase.\n3. انتهاء حصة القراءة/الكتابة اليومية في Firebase.');
+        }
+    } catch (err) {
+        alert('❌ فشل نشر المجموعة إلى Firebase!\nالسبب التقني: ' + (err && err.message ? err.message : String(err)));
     }
+};
+
 
 
     async function adminBulkImportQuestions() {
@@ -9334,7 +9368,36 @@ if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
 
 // تمت إزالة محاولة المزامنة الخارجية؛ المزامنة الفعلية تتم داخل وحدة Firebase بعد التحقق من الاشتراك.
   
-  
+  let deferredPwaPrompt = null;
+window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    deferredPwaPrompt = e;
+});
+
+if (window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true) {
+    const banner = document.getElementById('install-pwa-banner');
+    if (banner) banner.style.display = 'none';
+}
+
+window.triggerPwaInstall = async function() {
+    if (deferredPwaPrompt) {
+        deferredPwaPrompt.prompt();
+        const choice = await deferredPwaPrompt.userChoice;
+        if (choice.outcome === 'accepted') {
+            const banner = document.getElementById('install-pwa-banner');
+            if (banner) banner.style.display = 'none';
+        }
+        deferredPwaPrompt = null;
+        return;
+    }
+    const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    if (isIOS) {
+        alert('📲 لتثبيت التطبيق على الآيفون أو الآيباد:\n1. افتح الموقع في متصفح Safari.\n2. اضغط على أيقونة المشاركة (⬆️) في أسفل أو أعلى الشاشة.\n3. اختر «إضافة إلى الصفحة الرئيسية» (Add to Home Screen).');
+    } else {
+        alert('📲 لتثبيت التطبيق على هاتفك:\nاضغط على قائمة المتصفح (⋮) في الزاوية العلوية، ثم اختر «تثبيت التطبيق» (Install App) أو «الإضافة إلى الشاشة الرئيسية».');
+    }
+};
+
 </script>
 </body>
 </html>
